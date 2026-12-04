@@ -63,6 +63,36 @@ def make_report(day=None):
     save_report(day,md,_latest_html,status,serialized)
     return _latest_html, failures, len(candidates), len(chosen)
 
+def restore_report():
+    global _latest_html, _latest_priority_html, _latest_self_html
+    global _latest_day, _latest_source_status, _latest_items
+    if _latest_html:
+        return
+    saved = latest_report()
+    if not saved:
+        return
+    before, rest = saved["markdown"].split("## 自身动态", 1)
+    self_body, rest = rest.split("## 重点关注媒体", 1)
+    priority_body, _ = rest.split("## 竞品动态追踪", 1)
+    header = before.split("## 今日要点", 1)[0]
+    priority_html = html_report(header + "## 重点关注媒体" + priority_body)
+    self_html = html_report(header + "## 自身动态" + self_body)
+    items = []
+    for row in saved.get("items", []):
+        data = dict(row)
+        data["published"] = parse_dt(data.get("published"))
+        data["related_articles"] = [
+            {**article, "published": parse_dt(article.get("published"))}
+            for article in data.get("related_articles", [])
+        ]
+        items.append(Item(**{k: v for k, v in data.items() if k in Item.__dataclass_fields__}))
+    _latest_items = items
+    _latest_day = saved["report_date"]
+    _latest_source_status = saved.get("status", {})
+    _latest_priority_html = priority_html
+    _latest_self_html = self_html
+    _latest_html = saved["html"]
+
 class handler(BaseHTTPRequestHandler):
     def log_message(self, *_): pass
     def send_body(self, body, content_type="text/html; charset=utf-8", code=200):
@@ -72,29 +102,28 @@ class handler(BaseHTTPRequestHandler):
         global _latest_html
         path = self.path.split("?", 1)[0]
         if path in ("/", "/priority", "/self"): return self.send_body(PAGE)
+        report_pages = {"/api/report", "/api/self", "/api/priority"}
+        if path in report_pages | {"/api/status", "/api/export.xlsx"}:
+            try:
+                restore_report()
+            except Exception:
+                return self.send_body(
+                    json.dumps({"message": "暂时无法读取已保存的日报"}, ensure_ascii=False),
+                    "application/json; charset=utf-8", 503,
+                )
         if path == "/api/status":
-            if not _latest_html:
-                try:
-                    saved=latest_report()
-                    if saved:
-                        globals()["_latest_day"]=saved["report_date"]; globals()["_latest_source_status"]=saved.get("status",{})
-                        restored=[]
-                        for row in saved.get("items",[]):
-                            data=dict(row); data["published"]=parse_dt(data.get("published")); data["related_articles"]=[{**a,"published":parse_dt(a.get("published"))} for a in data.get("related_articles",[])]
-                            restored.append(Item(**{k:v for k,v in data.items() if k in Item.__dataclass_fields__}))
-                        globals()["_latest_items"]=restored
-                        start,end=window_for(saved["report_date"]); status=saved.get("status",{}); full_md=render_report(saved["report_date"],start,end,restored,status)
-                        before,rest=full_md.split("## 自身动态",1); self_body,rest=rest.split("## 重点关注媒体",1); priority_body,after=rest.split("## 竞品动态追踪",1)
-                        priority_header=before.split("## 今日要点",1)[0]
-                        globals()["_latest_html"]=html_report(before+"## 竞品动态追踪"+after); globals()["_latest_priority_html"]=html_report(priority_header+"## 重点关注媒体"+priority_body); globals()["_latest_self_html"]=html_report(priority_header+"## 自身动态"+self_body)
-                except Exception: saved=None
-                if saved: return self.send_body(json.dumps({"url":"/api/report","message":f"最新日报：{_latest_day}","sources":_latest_source_status},ensure_ascii=False),"application/json; charset=utf-8")
-                configured = len(sources_config(DEFAULT_SOURCES))
-                return self.send_body(json.dumps({"url":None,"message":"尚未生成日报，请点击刷新日报","sources":{"configured":configured,"ok":0,"failed":0}}, ensure_ascii=False), "application/json; charset=utf-8")
-            return self.send_body(json.dumps({"url":"/api/report","message":f"最新日报：{_latest_day}","sources":_latest_source_status}, ensure_ascii=False), "application/json; charset=utf-8")
-        if path == "/api/report": return self.send_body(_latest_html or "暂无日报")
-        if path == "/api/priority": return self.send_body(_latest_priority_html or "暂无重点媒体日报")
-        if path == "/api/self": return self.send_body(_latest_self_html or "暂无自身动态日报")
+            payload = {
+                "url": "/api/report" if _latest_html else None,
+                "message": f"最新日报：{_latest_day}" if _latest_html else "尚未生成日报，请点击刷新日报",
+                "sources": _latest_source_status if _latest_html else {
+                    "configured": len(sources_config(DEFAULT_SOURCES)), "ok": 0, "failed": 0,
+                },
+            }
+            return self.send_body(json.dumps(payload, ensure_ascii=False), "application/json; charset=utf-8")
+        if path in report_pages:
+            page = {"/api/report": _latest_html, "/api/self": _latest_self_html,
+                    "/api/priority": _latest_priority_html}[path]
+            return self.send_body(page or "暂无日报，请点击刷新日报")
         if path == "/api/social":
             return self.send_body(json.dumps({"items":[{"title":i.title,"url":i.url,"source":i.source,"published":i.published.isoformat() if i.published else None,"section":i.section,"verified":i.verified} for i in _manual_social_items]},ensure_ascii=False),"application/json; charset=utf-8")
         if path == "/api/export.xlsx":
@@ -148,6 +177,6 @@ class handler(BaseHTTPRequestHandler):
         try:
             _, failures, candidates, chosen = make_report()
             msg = "刷新完成" if not failures else "刷新完成，但部分来源失败；请查看报告顶部状态"
-            return self.send_body(json.dumps({"ok": not failures, "message": msg, "candidates": candidates, "chosen": chosen, "day": _latest_day, "html": _latest_html, "sources": _latest_source_status}, ensure_ascii=False), "application/json; charset=utf-8")
+            return self.send_body(json.dumps({"ok": not failures, "message": msg, "candidates": candidates, "chosen": chosen, "day": _latest_day, "html": _latest_html, "self_html": _latest_self_html, "priority_html": _latest_priority_html, "sources": _latest_source_status}, ensure_ascii=False), "application/json; charset=utf-8")
         except Exception as e:
             return self.send_body(json.dumps({"ok":False,"message":f"刷新失败：{type(e).__name__}"}, ensure_ascii=False), "application/json; charset=utf-8", 500)
