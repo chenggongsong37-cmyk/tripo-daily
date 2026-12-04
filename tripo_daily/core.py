@@ -137,10 +137,10 @@ def builtin_translate(text: str) -> str:
     return out
 
 @lru_cache(maxsize=256)
-def translate_to_chinese(text: str) -> str:
+def translate_to_chinese(text: str, *, force: bool = False, timeout: float = 3) -> str:
     """Translate public summary text without requiring an AI model key."""
     text = clean_text(text)[:480]
-    if not text or re.search(r"[\u4e00-\u9fff]", text):
+    if not text or (not force and re.search(r"[\u4e00-\u9fff]", text)):
         return text
     if os.getenv("TRANSLATION_PROVIDER", "mymemory").lower() == "mymemory":
         try:
@@ -148,7 +148,7 @@ def translate_to_chinese(text: str) -> str:
             response = requests.get(
                 "https://api.mymemory.translated.net/get",
                 params={"q": text, "langpair": "en|zh-CN"},
-                timeout=3,
+                timeout=timeout,
                 headers={"User-Agent": os.getenv("USER_AGENT", "tripo-daily/0.1")},
             )
             response.raise_for_status()

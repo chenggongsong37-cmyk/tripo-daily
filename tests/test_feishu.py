@@ -79,3 +79,33 @@ def test_digest_reports_when_no_relevant_story_is_found():
     text = build_feishu_card(DAY, {}, rows)["card"]["elements"][0]["content"]
     assert "暂无符合重点标准的可核验动态" in text
     assert "https://example.com/menu" not in text
+
+
+def test_digest_translates_english_brief_and_keeps_the_source_title(monkeypatch):
+    original = "The researchers test interactive world models over several minutes to one hour."
+    chinese = "研究团队测试了交互式世界模型在数分钟至一小时内的表现。"
+    translate = Mock(return_value=chinese + "这句额外说明不进入播报。")
+    monkeypatch.setattr("tripo_daily.storage.translate_to_chinese", translate)
+    rows = [story("WBench for interactive world models", "wbench", original)]
+
+    text = build_feishu_card(DAY, {}, rows)["card"]["elements"][0]["content"]
+    translate.assert_called_once()
+    assert translate.call_args.args == (original,)
+    assert "[WBench for interactive world models](https://example.com/wbench)" in text
+    assert chinese in text
+    assert original not in text
+    assert "这句额外说明不进入播报" not in text
+
+
+def test_digest_uses_chinese_notice_when_mixed_language_translation_fails(monkeypatch):
+    original = "NVIDIA comments on 出口管制 and its plans to comply with the rules."
+    translate = Mock(return_value=original)
+    monkeypatch.setattr("tripo_daily.storage.translate_to_chinese", translate)
+    rows = [story("NVIDIA discusses AI chip export controls", "export-controls", original)]
+
+    text = build_feishu_card(DAY, {}, rows)["card"]["elements"][0]["content"]
+    translate.assert_called_once()
+    assert translate.call_args.args == (original,)
+    assert translate.call_args.kwargs["force"]
+    assert "中文简介暂未生成，请查看原文。" in text
+    assert original not in text
