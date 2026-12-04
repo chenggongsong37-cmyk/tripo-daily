@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 
 
 HIGHLIGHT_LIMIT = 5
+FEISHU_HIGHLIGHT_LIMIT = 10
 
 _AREAS = (
     ("AI 3D 与空间智能", r"\b(?:ai 3d|3d[- ]generation|3d assets?|(?:text|image)-to-3d|"

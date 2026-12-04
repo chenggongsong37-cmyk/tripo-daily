@@ -10,7 +10,7 @@ except ImportError:  # 允许未安装可选依赖时仍运行样本/本地模�
 from urllib.request import Request, urlopen
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from .core import *
-from .editorial import HIGHLIGHT_LIMIT, headline_key, publisher_link
+from .editorial import FEISHU_HIGHLIGHT_LIMIT, headline_key, publisher_link
 from .research import research_resources, research_venue
 
 ROOT=Path(__file__).resolve().parents[1]; DEFAULT_SOURCES=ROOT/"config/sources.json"
@@ -195,7 +195,7 @@ def select_items(candidates, start, end, limit=30):
         (i for i in regular if i.sample or topic_has_window_article(i, start, end)),
         key=lambda i: i.published or datetime.min.replace(tzinfo=UTC), reverse=True,
     )
-    featured = select_top_stories(current, limit=min(HIGHLIGHT_LIMIT, limit), start=start, end=end)
+    featured = select_top_stories(current, limit=min(FEISHU_HIGHLIGHT_LIMIT, limit), start=start, end=end)
     news_ids = {i.id for i in featured}
     for item in current:
         if len(news_ids) >= limit:
