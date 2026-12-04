@@ -39,6 +39,7 @@ def latest_report():
     r=requests.get(url,headers=_headers(),timeout=6); r.raise_for_status(); rows=r.json(); return rows[0] if rows else None
 
 _FEISHU_LIMIT = 5
+_FEISHU_RESEARCH_LIMIT = 2
 _HAN = re.compile(r"[\u4e00-\u9fff]")
 _SENTENCE_BREAK = re.compile(r"(?<=[。！？])\s*|(?<!\b[A-Z]\.)(?<=[.!?])\s+")
 _PROMO_STARTS = (
@@ -87,15 +88,30 @@ def _feishu_highlights(day, rows):
             title=title,
             url=url,
             source=row.get("source") or "",
+            source_type=row.get("source_type") or "媒体报道",
             published=parse_dt(row.get("published")),
             verified=row.get("verified", True),
             summary=row.get("summary") or "",
             content=row.get("content") or "",
             related_articles=row.get("related_articles") or [],
+            paper_stage=row.get("paper_stage") or "",
+            paper_venue=row.get("paper_venue") or "",
+            paper_date_only=bool(row.get("paper_date_only")),
+            paper_resources=row.get("paper_resources") or [],
+            paper_upvotes=row.get("paper_upvotes") or 0,
         )
         if not article.verified or not in_window(article, start, end):
             continue
         brief = _article_brief(article)
+        if article.paper_stage or article.source_type == "研究论文":
+            # Assess research against the complete public abstract and release
+            # metadata, then shorten just the displayed Feishu brief.
+            ranked = classify(article)
+            if ranked.relevance > 0:
+                ranked.summary = brief
+                headline_priority[ranked.id] = 0
+                candidates.append(ranked)
+            continue
         # Rank by the headline and the source lead. A passing mention in a
         # long article should not qualify it for a chat notification.
         headline = classify(replace(article, summary="", content=""))
@@ -114,10 +130,15 @@ def _feishu_highlights(day, rows):
         reverse=True,
     )
     selected = []
+    research_count = 0
     for item in ranked_items:
+        if item.paper_stage and research_count >= _FEISHU_RESEARCH_LIMIT:
+            continue
         if any(item.canonical_url == other.canonical_url or same_topic(item, other) for other in selected):
             continue
         selected.append(item)
+        if item.paper_stage:
+            research_count += 1
         if len(selected) == _FEISHU_LIMIT:
             break
     return selected
@@ -158,7 +179,8 @@ def build_feishu_card(day, status, items):
     for index, (item, brief) in enumerate(zip(highlights, briefs), 1):
         title = _feishu_markdown_text(item.title)
         url = quote(item.url, safe=":/?#[]@!$&'*+,;=%~")
-        blocks.append(f"**{index}. [{title}]({url})**\n{_feishu_markdown_text(brief)}")
+        stage = {"published": "【论文·正式发表】 ", "preprint": "【论文·预印本】 "}.get(item.paper_stage, "")
+        blocks.append(f"**{index}. {stage}[{title}]({url})**\n{_feishu_markdown_text(brief)}")
     if not highlights:
         blocks.append("本次日报暂无符合重点标准的可核验动态。")
     blocks.append(f"采集状态：成功 {status.get('ok', 0)}，失败 {status.get('failed', 0)}，入选 {len(items)}")

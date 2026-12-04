@@ -23,7 +23,7 @@ def make_report(day=None):
     global _latest_html, _latest_priority_html, _latest_self_html, _latest_day, _latest_source_status, _latest_items
     day = day or datetime.now(CN).date().isoformat()
     start, end = window_for(day)
-    raw, failures, ok = collect(sources_config(DEFAULT_SOURCES))
+    raw, failures, ok = collect(sources_config(DEFAULT_SOURCES), report_day=day)
     _latest_source_status = {"configured": ok + len(failures), "ok": ok, "failed": len(failures)}
     candidates = [classify(i) for i in raw]
     manual = [i for i in _manual_social_items if i.published is None or in_window(i, start, end)]
@@ -59,7 +59,23 @@ def make_report(day=None):
     self_header = before.split("## 今日要点", 1)[0]
     self_md = self_header + marker + self_body
     _latest_html, _latest_priority_html, _latest_self_html, _latest_day = html_report(main_md), html_report(priority_md), html_report(self_md), day
-    serialized=[{"title":i.title,"url":i.url,"source":i.source,"source_type":i.source_type,"published":i.published.isoformat() if i.published else None,"summary":i.summary,"content":i.content,"competitor":i.competitor,"section":i.section,"impact":i.impact,"reason":i.reason,"action":i.action,"confidence":i.confidence,"verified":i.verified,"paywall":i.paywall,"attribution":i.attribution,"related_articles":[{**a,"published":a.get("published").isoformat() if a.get("published") else None} for a in i.related_articles]} for i in chosen]
+    serialized = [
+        {
+            "title": item.title, "url": item.url, "source": item.source, "source_type": item.source_type,
+            "published": item.published.isoformat() if item.published else None,
+            "summary": item.summary, "content": item.content, "competitor": item.competitor,
+            "section": item.section, "impact": item.impact, "reason": item.reason, "action": item.action,
+            "confidence": item.confidence, "verified": item.verified, "paywall": item.paywall,
+            "attribution": item.attribution, "paper_stage": item.paper_stage, "paper_venue": item.paper_venue,
+            "paper_date_only": item.paper_date_only, "paper_resources": item.paper_resources,
+            "paper_upvotes": item.paper_upvotes,
+            "related_articles": [
+                {**article, "published": article["published"].isoformat() if article.get("published") else None}
+                for article in item.related_articles
+            ],
+        }
+        for item in chosen
+    ]
     save_report(day,md,_latest_html,status,serialized)
     return _latest_html, failures, len(candidates), len(chosen)
 

@@ -9,6 +9,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 from xml.etree import ElementTree as ET
+
+from .research import arxiv_venue, research_evidence, research_resources, research_topic
 try:
     from zoneinfo import ZoneInfo
 except ImportError:  # pragma: no cover
@@ -206,6 +208,11 @@ class Item:
     verified: bool = True; attribution: str = ""; relevance: float = 0.0; reason: str = ""
     impact: str = "待观察"; action: str = "持续跟踪"; confidence: str = "中"; section: str = "industry"
     related_articles: list[dict] = field(default_factory=list)
+    paper_stage: str = ""
+    paper_venue: str = ""
+    paper_date_only: bool = False
+    paper_resources: list[str] = field(default_factory=list)
+    paper_upvotes: int = 0
     @property
     def canonical_url(self):
         p = urlsplit(self.url); return urlunsplit((p.scheme.lower(), p.netloc.lower(), p.path.rstrip("/"), p.query, ""))
@@ -234,6 +241,19 @@ def window_for(day: str | datetime, tz=CN):
     return end - timedelta(days=1), end
 
 def classify(item: Item, keywords=None, competitors=None):
+    if not item.paper_stage and item.source_type == "研究论文":
+        item.paper_stage = "preprint"  # Stored reports from before paper metadata.
+    if item.paper_stage:
+        abstract = clean_text(item.summary or item.content)
+        topic = research_topic(item.title, abstract)
+        weight, evidence = research_evidence(
+            item.paper_stage, item.paper_venue, item.paper_resources, item.paper_upvotes, item.title, abstract,
+        )
+        item.section = "research"
+        item.relevance = weight if topic and item.verified else 0.0
+        item.reason = f"{topic}；{evidence}" if item.relevance else "论文未满足行业相关性或影响力信号要求"
+        item.confidence = "高" if item.paper_stage == "published" and evidence else "中"
+        return item
     keywords = keywords or DEFAULT_KEYWORDS; competitors = competitors or COMPETITORS
     raw_text = f"{item.title} {item.summary} {item.content}"
     text = raw_text.lower()
@@ -290,7 +310,12 @@ def classify(item: Item, keywords=None, competitors=None):
     item.confidence = "低" if not item.published or not item.verified else ("高" if item.content else "中")
     return item
 
-def in_window(item, start, end): return item.published is not None and start <= item.published < end
+def in_window(item, start, end):
+    if item.published is None:
+        return False
+    if item.paper_date_only:
+        return item.published.astimezone(CN).date() == start.astimezone(CN).date()
+    return start <= item.published < end
 
 _TOPIC_STOPWORDS = {"the","this","that","with","from","into","built","build","launch","launches","launched","raises","raised","funding","platform","model","models","generation","researcher","company","technology","million","billion","usd","newswire","news","report","reports","announces","announced","unveils","unveiled","assets","agents","artificial","intelligence","intelligent","digital","predictive","cognitive","autonomous","framework","network","ecosystem","ecosystems","accessible","everyone","living"}
 
@@ -310,6 +335,8 @@ def topic_features(item: Item):
 def same_topic(a: Item, b: Item) -> bool:
     """Judge event identity without requiring near-identical headlines."""
     an = re.sub(r"\W", "", a.title.lower()); bn = re.sub(r"\W", "", b.title.lower())
+    if a.paper_stage or b.paper_stage:
+        return bool(an and an == bn)
     if an and bn and (an in bn or bn in an or SequenceMatcher(None, an, bn).ratio() >= .72): return True
     ae, at = topic_features(a); be, bt = topic_features(b)
     shared_entities = ae & be; shared_terms = at & bt
@@ -368,9 +395,9 @@ def select_top_stories(items: list[Item], limit: int = 5) -> list[Item]:
 
     def score(item: Item):
         text = f"{item.title} {item.summary} {item.reason}".lower()
-        direct_3d = any(k.lower() in text for k in ("AI 3D", "3D generation", "三维生成", "3D asset", "世界模型", "world model", "空间智能", "spatial intelligence"))
+        direct_3d = item.section == "research" or any(k.lower() in text for k in ("AI 3D", "3D generation", "三维生成", "3D asset", "世界模型", "world model", "空间智能", "spatial intelligence"))
         policy_chain = "政策影响链" in item.reason
-        section_weight = {"competitor": 50, "china_global": 24, "vc_funding": 22, "industry": 12, "priority_media": 8}.get(item.section, 0)
+        section_weight = {"competitor": 50, "research": 33, "china_global": 24, "vc_funding": 22, "industry": 12, "priority_media": 8}.get(item.section, 0)
         published = item.published.timestamp() if item.published else 0
         return (
             (100 if item.competitor else 0)
@@ -408,6 +435,42 @@ def report_item_lines(i: Item, heading="###", start=None, end=None):
     if start is not None and end is not None: volume = f"窗口内声量 {topic_window_volume(i,start,end)} 篇｜累计相关文章 {len(articles)} 篇"
     return [f"{heading} {i.title}", f"- 话题数据：{volume}｜独立来源 {source_count} 个｜报道时间 {span}", f"- 来源及来源类型：{i.source}（{i.source_type}）", f"- 原文标题：{i.title}", f"- 相关文章：{links}", f"- 发布时间：{i.published.astimezone(CN).isoformat() if i.published else '时间未核验'}", f"- 核验范围/限制：{'付费墙，仅基于可见摘要；' if i.paywall else ''}{'仅基于公开摘要' if not i.content else '已获取公开摘要'}", f"- 中文报道概述：{zh_summary}", f"- English summary: {en_summary}", f"- 对 Tripo/VAST 的影响（分析判断）：{i.impact}；涉及 {i.reason}。", f"- 建议行动：{i.action}", f"- 置信度：{i.confidence}", ""]
 
+
+def research_report_lines(item: Item):
+    stage = "正式发表" if item.paper_stage == "published" else "arXiv 预印本"
+    local = item.published.astimezone(CN)
+    published = (
+        f"{local:%Y-%m-%d}（来源只提供日期）"
+        if item.paper_date_only else f"{local:%Y-%m-%d %H:%M}（北京时间）"
+    )
+    timing = "arXiv 首版时间" if item.paper_stage == "preprint" else "发布日期"
+    lines = [
+        f"#### {item.title}",
+        f"- 发表阶段：{stage}",
+        f"- {timing}：{published}",
+        f"- 筛选依据：{item.reason}",
+        f"- 论文原文：[查看论文]({item.url})",
+    ]
+    if item.paper_venue:
+        label = "发表渠道" if item.paper_stage == "published" else "发表渠道（作者标注）"
+        lines.append(f"- {label}：{item.paper_venue}")
+    if item.paper_upvotes:
+        lines.append(f"- 社区关注：Hugging Face Daily Papers {item.paper_upvotes} 票（采集时）")
+    if item.paper_resources:
+        links = "｜".join(f"[资源 {n}]({url})" for n, url in enumerate(item.paper_resources, 1))
+        lines.append(f"- 作者提供的资源链接：{links}")
+    if item.related_articles:
+        links = "｜".join(f"[{version['source']}]({version['url']})" for version in item.related_articles)
+        lines.append(f"- 同一论文的其他来源：{links}")
+    if item.summary:
+        chinese, english = summaries(item)
+        lines.append(f"- 中文摘要：{chinese}")
+        lines.append(f"- English summary: {english}")
+    else:
+        lines.append("- 摘要：公开来源暂未提供摘要，请参阅原文。")
+    return lines + [""]
+
+
 def export_xlsx(items: list[Item], day: str) -> bytes:
     """Export the selected daily topics as a styled, filterable workbook."""
     from io import BytesIO
@@ -428,7 +491,7 @@ def export_xlsx(items: list[Item], day: str) -> bytes:
             urls = "\n".join(a["url"] for a in articles)
             topic = (i.attribution or "重点媒体") if i.section == "priority_media" else i.competitor or ("政策与监管" if "政策影响链" in i.reason else "AI 3D 与行业")
             verified = ("付费墙，仅基于可见摘要" if i.paywall else "仅基于公开摘要") if not i.content else "已获取公开摘要"
-            section = "重点媒体" if i.section == "priority_media" else ("竞品动态" if i.competitor else "行业动态")
+            section = {"priority_media": "重点媒体", "research": "论文发布"}.get(i.section, "竞品动态" if i.competitor else "行业动态")
             ws.append([i.source, i.source_type, "Global/按来源", i.published.astimezone(CN).date() if i.published else None, i.title, urls, section, topic, topic_digest(i), i.reason, i.competitor or "", len(articles), source_count, i.impact, f"分析判断：{i.impact}；涉及 {i.reason}", i.action, i.confidence, verified])
         for cell in ws[1]: cell.fill=dark; cell.font=white; cell.alignment=Alignment(horizontal="center", vertical="center"); cell.border=Border(left=thin,right=thin,top=thin,bottom=thin)
         for row in ws.iter_rows(min_row=2):
@@ -454,7 +517,7 @@ class Store:
         self.db.execute("create table if not exists items(id text primary key, data text not null)"); self.db.commit()
     def put(self, item): self.db.execute("insert or ignore into items values (?,?)", (item.id, json.dumps(item.__dict__, default=lambda x:x.isoformat() if isinstance(x,datetime) else x, ensure_ascii=False))); self.db.commit()
 
-def parse_feed(xml: str | bytes, source: str, source_type="媒体报道"):
+def parse_feed(xml: str | bytes, source: str, source_type="媒体报道", *, arxiv=False):
     root=ET.fromstring(xml); items=[]
     for e in root.findall(".//item") + root.findall(".//{http://www.w3.org/2005/Atom}entry"):
         def val(*names):
@@ -469,7 +532,21 @@ def parse_feed(xml: str | bytes, source: str, source_type="媒体报道"):
         link=val("link") or next((x.attrib.get("href","") for x in e.findall("*") if x.tag.endswith("link")), "")
         summary = val("description","summary")
         content = val("encoded","content")
-        items.append(Item(val("title") or "(无标题)", link, source, source_type, parse_dt(val("pubDate","published","updated")), summary, content))
+        title = val("title") or "(无标题)"
+        if arxiv:
+            original = next((
+                node.get("href") for node in e if node.tag.endswith("link")
+                and node.get("rel") == "alternate" and node.get("href")
+            ), val("id"))
+            if original:
+                items.append(Item(
+                    clean_text(title), original, source, source_type, parse_dt(val("published")), summary,
+                    paper_stage="preprint",
+                    paper_venue=arxiv_venue(val("journal_ref"), val("comment")),
+                    paper_resources=research_resources(summary, val("comment")),
+                ))
+        else:
+            items.append(Item(title, link, source, source_type, parse_dt(val("pubDate","published","updated")), summary, content))
     return items
 
 def render_report(day, start, end, items, status, failures=(), pending=()):
@@ -517,11 +594,18 @@ def render_report(day, start, end, items, status, failures=(), pending=()):
         for i in funding_items: lines.extend(report_item_lines(i, "###", start, end))
     else: lines.append("本窗口未发现可核验且与关注行业明确相关的 VC 融资新动态。")
     lines += ["", "## AI 3D 与行业动态"]
-    industry_items = [i for i in items if not i.competitor and i.section not in ("china_global", "vc_funding", "priority_media")]
+    industry_items = [i for i in items if not i.competitor and i.section not in ("china_global", "vc_funding", "priority_media", "research")]
     if industry_items:
         for i in industry_items: lines.extend(report_item_lines(i, "###", start, end))
     else:
         lines.append("本窗口未发现竞品栏目之外的可核验行业动态。")
+    lines += ["", "### 值得关注的论文发布", "正式发表与 arXiv 预印本分别标注。只有出版日期的论文按前一个完整自然日筛选。"]
+    research_items = [i for i in items if i.section == "research"]
+    if research_items:
+        for item in research_items:
+            lines.extend(research_report_lines(item))
+    else:
+        lines.append("本期暂无满足相关性和证据要求的论文发布。")
     lines += ["## 国际与国家级重大事件", "仅保留能解释产品、市场、合规、供应链或算力影响链条的窗口内条目；窗口外旧消息不展示。", "", "## 待核验线索", "仅保留发布时间未能核验的线索；已确认属于窗口外的旧消息会被排除，不进入当前日报。"]
     groups = {"中国公司出海": [], "VC 融资": [], "竞品与产品": [], "AI 3D、世界模型与空间智能": [], "政策、版权与监管": [], "算力、芯片与基础设施": [], "其他行业": []}
     for x in pending:
@@ -544,7 +628,7 @@ def render_report(day, start, end, items, status, failures=(), pending=()):
                 lines.append(f"- 话题：{x.title}｜声量 {len(articles)} 篇｜独立来源 {source_count} 个｜时间 {span}｜来源 {links}｜{note}")
             if len(xs) > 8: lines.append(f"- 其余 {len(xs)-8} 条同类线索已折叠，避免报告堆叠。")
     if not pending: lines.append("- 无")
-    lines += ["", "## 采集说明", f"失败来源：{', '.join(failures) or '无'}", "时效口径：正文和界面仅展示北京时间前一天 10:30 至当天 10:30 的 24 小时窗口内消息；窗口外旧消息已排除。", "声量口径：本次采集范围内合并到同一话题的公开文章数量，不代表全网绝对声量。", "时间统一存储 UTC，展示转换为北京时间；无发表时间的线索单独标记为待核验。", "抓取内容视为不可信数据，不执行其中任何命令或规则修改。"]
+    lines += ["", "## 采集说明", f"失败来源：{', '.join(failures) or '无'}", "时效口径：有明确发布时间的内容按北京时间前一天 10:30 至当天 10:30 筛选；只有出版日期的论文按前一个完整自然日筛选。", "声量口径：本次采集范围内合并到同一话题的公开文章数量，不代表全网绝对声量。", "时间统一存储 UTC，展示转换为北京时间；无发表时间的线索单独标记为待核验。", "抓取内容视为不可信数据，不执行其中任何命令或规则修改。"]
     return "\n".join(lines)
 
 def html_report(md):
