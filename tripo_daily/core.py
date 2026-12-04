@@ -10,6 +10,9 @@ from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 from xml.etree import ElementTree as ET
 
+from .creators import (
+    CREATOR_INDUSTRY, CREATOR_LABEL, CREATOR_SECTION, CREATOR_SOURCE_TYPE, creator_evidence,
+)
 from .editorial import HIGHLIGHT_LIMIT, headline_key, news_signal, publisher_link
 from .research import arxiv_venue, research_evidence, research_resources, research_topic
 try:
@@ -284,7 +287,50 @@ def _item_news_signal(item: Item, lead: str, *, direct: bool):
     return signal
 
 
+def _classify_creator(item: Item, competitors) -> Item:
+    item.section = CREATOR_SECTION
+    item.competitor = None
+    item.relevance = 0.0
+    item.confidence = "低"
+    item.reason = "创作者发言未满足相关性或一手证据要求"
+    if not item.verified or not item.published or not publisher_link(item.url):
+        return item
+
+    description = item.summary
+    subject = f"{clean_text(item.title)} {clean_text(description)[:420]}"
+    industry = bool(CREATOR_INDUSTRY.search(subject))
+    own_names = set(_self_names(subject)) | set(_matches_name(subject, ("edenlive", "eden live")))
+    if not industry:
+        own_names.difference_update({"VAST", "h3.1", "p1.0"})
+    own = bool(own_names - {"vastdata"})
+    competitor_names = {alias for name in competitors for alias in COMPETITOR_ALIASES.get(name, (name,))}
+    if not industry and "rodin" in competitor_names:
+        competitor_names.remove("rodin")
+        competitor_names.update({"rodin gen", "rodin ai"})
+    competitor = bool(_matches_name(subject, competitor_names))
+    if own and competitor:
+        topic = "Tripo/VAST 与竞品"
+    elif own:
+        topic = "Tripo/VAST"
+    elif competitor:
+        topic = "竞品"
+    elif industry:
+        topic = "AI 3D 行业"
+    else:
+        return item
+
+    evidence = creator_evidence(item.title, description)
+    if evidence:
+        item.relevance = evidence.weight
+        item.reason = f"{topic}｜{evidence.label}"
+        item.confidence = "中"
+        item.content = clean_text(evidence.result)
+    return item
+
+
 def classify(item: Item, keywords=None, competitors=None):
+    if item.source_type == CREATOR_SOURCE_TYPE:
+        return _classify_creator(item, competitors or COMPETITORS)
     if not item.paper_stage and item.source_type == "研究论文":
         item.paper_stage = "preprint"  # Stored reports from before paper metadata.
     if item.paper_stage:
@@ -456,6 +502,12 @@ def select_top_stories(items: list[Item], limit: int = HIGHLIGHT_LIMIT, *, start
             continue
         if start is not None and end is not None and not in_window(item, start, end):
             continue
+        if item.section == CREATOR_SECTION:
+            if item.source_type == CREATOR_SOURCE_TYPE and item.relevance > 0:
+                ranked.append((78 + item.relevance * 17, item, CREATOR_LABEL))
+            continue
+        if item.source_type == "社交媒体公开线索":
+            continue
         lead = editorial_lead(item)
         if item.paper_stage:
             if item.relevance <= 0:
@@ -487,7 +539,7 @@ def select_top_stories(items: list[Item], limit: int = HIGHLIGHT_LIMIT, *, start
     selected = []
     area_counts = {}
     for _, item, area in sorted(balanced, key=lambda row: (row[0], row[1].published), reverse=True):
-        if area != "自身与竞品" and area_counts.get(area, 0) >= 2:
+        if area != "自身与竞品" and area_counts.get(area, 0) >= (1 if area == CREATOR_LABEL else 2):
             continue
         if any(item.canonical_url == other.canonical_url or same_topic(item, other) for other in selected):
             continue
@@ -558,6 +610,19 @@ def research_report_lines(item: Item):
     return lines + [""]
 
 
+def creator_report_lines(item: Item) -> list[str]:
+    published = item.published.astimezone(CN).strftime("%m-%d %H:%M")
+    lines = [
+        f"### {clean_text(item.title)}",
+        f"- [{item.source}｜{published}｜查看原帖]({item.url})",
+        f"- 入选依据 {item.reason}",
+    ]
+    if item.content:
+        chinese, _ = summaries(item)
+        lines.append(f"- 作者公开说明 {chinese}")
+    return lines + [""]
+
+
 def export_xlsx(items: list[Item], day: str) -> bytes:
     """Export the selected daily topics as a styled, filterable workbook."""
     from io import BytesIO
@@ -578,7 +643,9 @@ def export_xlsx(items: list[Item], day: str) -> bytes:
             urls = "\n".join(a["url"] for a in articles)
             topic = (i.attribution or "重点媒体") if i.section == "priority_media" else i.competitor or ("政策与监管" if "政策影响链" in i.reason else "AI 3D 与行业")
             verified = ("付费墙，仅基于可见摘要" if i.paywall else "仅基于公开摘要") if not i.content else "已获取公开摘要"
-            section = {"priority_media": "重点媒体", "research": "论文发布"}.get(i.section, "竞品动态" if i.competitor else "行业动态")
+            section = {"priority_media": "重点媒体", "research": "论文发布", CREATOR_SECTION: CREATOR_LABEL}.get(i.section, "竞品动态" if i.competitor else "行业动态")
+            if i.section == CREATOR_SECTION:
+                topic = i.reason.split("｜", 1)[0]
             ws.append([i.source, i.source_type, "Global/按来源", i.published.astimezone(CN).date() if i.published else None, i.title, urls, section, topic, topic_digest(i), i.reason, i.competitor or "", len(articles), source_count, i.impact, f"分析判断：{i.impact}；涉及 {i.reason}", i.action, i.confidence, verified])
         for cell in ws[1]: cell.fill=dark; cell.font=white; cell.alignment=Alignment(horizontal="center", vertical="center"); cell.border=Border(left=thin,right=thin,top=thin,bottom=thin)
         for row in ws.iter_rows(min_row=2):
@@ -636,12 +703,42 @@ def parse_feed(xml: str | bytes, source: str, source_type="媒体报道", *, arx
             items.append(Item(title, link, source, source_type, parse_dt(val("pubDate","published","updated")), summary, content))
     return items
 
+
+def parse_creator_feed(xml: str | bytes, source: str, channel_id: str) -> list[Item]:
+    namespaces = {
+        "atom": "http://www.w3.org/2005/Atom",
+        "yt": "http://www.youtube.com/xml/schemas/2015",
+        "media": "http://search.yahoo.com/mrss/",
+    }
+    root = ET.fromstring(xml)
+    if not re.fullmatch(r"UC[A-Za-z0-9_-]{22}", channel_id):
+        raise ValueError("Invalid YouTube channel ID")
+    if root.findtext("atom:id", namespaces=namespaces) != f"yt:channel:{channel_id.removeprefix('UC')}":
+        raise ValueError("The YouTube feed does not match the monitored creator")
+    items = []
+    for entry in root.findall("atom:entry", namespaces):
+        if entry.findtext("yt:channelId", namespaces=namespaces) != channel_id:
+            continue
+        video_id = entry.findtext("yt:videoId", default="", namespaces=namespaces)
+        title = clean_text(entry.findtext("atom:title", namespaces=namespaces))
+        published = parse_dt(entry.findtext("atom:published", namespaces=namespaces))
+        if not (re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id) and title and published):
+            continue
+        summary = entry.findtext("media:group/media:description", default="", namespaces=namespaces)
+        items.append(Item(
+            title, f"https://www.youtube.com/watch?v={video_id}", source, CREATOR_SOURCE_TYPE, published, summary,
+        ))
+    return items
+
+
 def render_report(day, start, end, items, status, failures=(), pending=()):
     d=end.astimezone(CN); weekday="一二三四五六日"[d.weekday()]
     lines=[f"# {d.year}年{d.month}月{d.day}日 星期{weekday}｜Tripo AI 舆情与行业日报", "", f"覆盖窗口：{start.astimezone(CN):%Y-%m-%d %H:%M} ～ {end.astimezone(CN):%Y-%m-%d %H:%M}（北京时间）", f"生成时间：{datetime.now(UTC).astimezone(CN):%Y-%m-%d %H:%M}", f"采集状态：成功来源数 {status.get('ok',0)}，失败来源数 {status.get('failed',0)}，候选数 {status.get('candidates',0)}，入选数 {len(items)}" + ("；覆盖不完整" if failures else ""), "", "## 今日要点"]
     top_stories = select_top_stories(items, start=start, end=end)
     for item in top_stories:
         source = item.attribution if item.section == "priority_media" else item.source
+        if item.section == CREATOR_SECTION:
+            source = f"KOL/KOC · {source}"
         lines.append(f"- 【{source or item.source}】[{item.title}]({item.url}) — {item.reason}")
     if not top_stories: lines.append("- 本窗口暂无与 Tripo/VAST 有明确关联的可核验要点。")
     lines += ["", "## 自身动态"]
@@ -683,7 +780,7 @@ def render_report(day, start, end, items, status, failures=(), pending=()):
         for i in funding_items: lines.extend(report_item_lines(i, "###", start, end))
     else: lines.append("本窗口未发现可核验且与关注行业明确相关的 VC 融资新动态。")
     lines += ["", "## AI 3D 与行业动态"]
-    industry_items = [i for i in items if not i.competitor and i.section not in ("china_global", "vc_funding", "priority_media", "research")]
+    industry_items = [i for i in items if not i.competitor and i.section not in ("china_global", "vc_funding", "priority_media", "research", CREATOR_SECTION)]
     if industry_items:
         for i in industry_items: lines.extend(report_item_lines(i, "###", start, end))
     else:
@@ -695,6 +792,13 @@ def render_report(day, start, end, items, status, failures=(), pending=()):
             lines.extend(research_report_lines(item))
     else:
         lines.append("本期暂无满足相关性和证据要求的论文发布。")
+    lines += ["", f"## {CREATOR_LABEL}", "按作者公开原帖筛选，实测结果与使用体验归属发言者。"]
+    creators = [i for i in items if i.section == CREATOR_SECTION]
+    if creators:
+        for item in creators:
+            lines.extend(creator_report_lines(item))
+    else:
+        lines.append("本窗口暂无符合证据要求的创作者发言。")
     lines += ["## 国际与国家级重大事件", "仅保留能解释产品、市场、合规、供应链或算力影响链条的窗口内条目；窗口外旧消息不展示。", "", "## 待核验线索", "仅保留发布时间未能核验的线索；已确认属于窗口外的旧消息会被排除，不进入当前日报。"]
     groups = {"中国公司出海": [], "VC 融资": [], "竞品与产品": [], "AI 3D、世界模型与空间智能": [], "政策、版权与监管": [], "算力、芯片与基础设施": [], "其他行业": []}
     for x in pending:
