@@ -8,6 +8,7 @@ import json
 import os
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import datetime
 from urllib.parse import quote, urlsplit
@@ -15,8 +16,9 @@ from urllib.parse import quote, urlsplit
 import requests
 
 from .core import (
-    Item, classify, clean_editorial_boilerplate, clean_text, in_window,
-    parse_dt, same_topic, select_top_stories, window_for,
+    Item, builtin_translate, classify, clean_editorial_boilerplate, clean_text,
+    in_window, parse_dt, same_topic, select_top_stories, translate_to_chinese,
+    window_for,
 )
 
 def configured(): return bool(os.getenv("SUPABASE_URL") and os.getenv("SUPABASE_SERVICE_ROLE_KEY"))
@@ -37,6 +39,7 @@ def latest_report():
     r=requests.get(url,headers=_headers(),timeout=6); r.raise_for_status(); rows=r.json(); return rows[0] if rows else None
 
 _FEISHU_LIMIT = 5
+_HAN = re.compile(r"[\u4e00-\u9fff]")
 _SENTENCE_BREAK = re.compile(r"(?<=[。！？])\s*|(?<!\b[A-Z]\.)(?<=[.!?])\s+")
 _PROMO_STARTS = (
     "作者：", "编辑：", "点开这篇", "点击阅读", "阅读全文", "更多细节", "欢迎关注", "扫码",
@@ -124,14 +127,38 @@ def _feishu_markdown_text(text: str) -> str:
     return re.sub(r"([\\`*_\[\]~])", r"\\\1", html.escape(text, quote=False))
 
 
+def _is_chinese_brief(text: str) -> bool:
+    han = len(_HAN.findall(text))
+    return han >= 4 and han * 3 >= len(re.findall(r"[a-zA-Z]", text))
+
+
+def _feishu_chinese_brief(item: Item) -> str:
+    brief = item.summary
+    if not brief:
+        return "公开来源仅提供标题，详细内容待核验。"
+    if _is_chinese_brief(brief):
+        return brief
+
+    translated = translate_to_chinese(brief, force=bool(_HAN.search(brief)), timeout=10)
+    # The shared translator's offline fallback replaces individual terms.
+    # A partly translated English excerpt is not a Chinese sentence.
+    sentence = _SENTENCE_BREAK.split(translated, maxsplit=1)[0].strip()
+    if translated != builtin_translate(brief) and _is_chinese_brief(sentence):
+        if not sentence.endswith(("。", "！", "？", "…")):
+            sentence = sentence.rstrip(".!?") + "。"
+        return sentence
+    return "中文简介暂未生成，请查看原文。"
+
+
 def build_feishu_card(day, status, items):
     highlights = _feishu_highlights(day, items)
+    with ThreadPoolExecutor(max_workers=_FEISHU_LIMIT) as pool:
+        briefs = list(pool.map(_feishu_chinese_brief, highlights))
     blocks = ["**今日重点**"]
-    for index, item in enumerate(highlights, 1):
+    for index, (item, brief) in enumerate(zip(highlights, briefs), 1):
         title = _feishu_markdown_text(item.title)
-        brief = _feishu_markdown_text(item.summary or "公开来源仅提供标题，详细内容待核验。")
         url = quote(item.url, safe=":/?#[]@!$&'*+,;=%~")
-        blocks.append(f"**{index}. [{title}]({url})**\n{brief}")
+        blocks.append(f"**{index}. [{title}]({url})**\n{_feishu_markdown_text(brief)}")
     if not highlights:
         blocks.append("本次日报暂无符合重点标准的可核验动态。")
     blocks.append(f"采集状态：成功 {status.get('ok', 0)}，失败 {status.get('failed', 0)}，入选 {len(items)}")
