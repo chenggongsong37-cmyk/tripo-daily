@@ -50,9 +50,16 @@
     "type": "竞品官方代码发布"
   },
   {
-    "name": "arXiv AI 3D search",
+    "name": "arXiv AI 3D 与空间世界模型",
     "url": "https://export.arxiv.org/api/query?search_query=all:%22text-to-3d%22+OR+all:%223d+generation%22+OR+all:%22world+model%22&start=0&max_results=50&sortBy=submittedDate&sortOrder=descending",
-    "type": "研究论文"
+    "type": "arXiv 预印本",
+    "adapter": "arxiv"
+  },
+  {
+    "name": "Hugging Face Daily Papers",
+    "url": "https://huggingface.co/api/daily_papers?sort=trending&limit=50",
+    "type": "arXiv 预印本（社区精选）",
+    "adapter": "hf_papers"
   },
   {
     "name": "Google News AI 3D 与竞品",
@@ -140,9 +147,15 @@
     "type": "媒体聚合（AI 3D 专项）"
   },
   {
-    "name": "Crossref AI 3D 正式论文",
-    "url": "https://api.crossref.org/works?query.bibliographic=3D%20generation%20world%20model%20spatial%20intelligence&sort=published&order=desc&rows=30",
-    "type": "正式论文元数据（公开 API）",
+    "name": "Crossref AI 3D 期刊（ACM TOG / IEEE TPAMI）",
+    "url": "https://api.crossref.org/works?query.title=3D+generation+3D+reconstruction+mesh+neural+rendering+spatial+world+model&rows=45&filter=type%3Ajournal-article%2Cissn%3A0730-0301%2Cissn%3A1939-3539",
+    "type": "正式期刊论文元数据",
+    "adapter": "crossref"
+  },
+  {
+    "name": "Crossref AI 3D 会议论文",
+    "url": "https://api.crossref.org/works?query.title=3D+generation+3D+reconstruction+mesh+neural+rendering+spatial+world+model&rows=45&query.container-title=Computer+Vision&filter=type%3Aproceedings-article",
+    "type": "正式会议论文元数据",
     "adapter": "crossref"
   },
   {
