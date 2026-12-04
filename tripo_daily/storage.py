@@ -20,7 +20,7 @@ from .core import (
     parse_dt, select_top_stories, translate_to_chinese,
     window_for,
 )
-from .editorial import HIGHLIGHT_LIMIT
+from .editorial import FEISHU_HIGHLIGHT_LIMIT
 
 def configured(): return bool(os.getenv("SUPABASE_URL") and os.getenv("SUPABASE_SERVICE_ROLE_KEY"))
 
@@ -39,6 +39,7 @@ def latest_report():
     url=os.environ["SUPABASE_URL"].rstrip("/")+"/rest/v1/daily_reports?select=*&order=report_date.desc&limit=1"
     r=requests.get(url,headers=_headers(),timeout=6); r.raise_for_status(); rows=r.json(); return rows[0] if rows else None
 
+_FEISHU_CARD_BYTE_LIMIT = 20_000 - 128  # Leave room for the webhook timestamp and signature.
 _HAN = re.compile(r"[\u4e00-\u9fff]")
 _SENTENCE_BREAK = re.compile(r"(?<=[。！？])\s*|(?<!\b[A-Z]\.)(?<=[.!?])\s+")
 _PROMO_STARTS = (
@@ -95,7 +96,7 @@ def _feishu_highlights(day, rows):
         if article.title:
             candidates.append(classify(article))
 
-    selected = select_top_stories(candidates, start=start, end=end)
+    selected = select_top_stories(candidates, limit=FEISHU_HIGHLIGHT_LIMIT, start=start, end=end)
     return [replace(item, summary=_article_brief(item)) for item in selected]
 
 
@@ -128,28 +129,39 @@ def _feishu_chinese_brief(item: Item) -> str:
 
 def build_feishu_card(day, status, items):
     highlights = _feishu_highlights(day, items)
-    with ThreadPoolExecutor(max_workers=HIGHLIGHT_LIMIT) as pool:
+    with ThreadPoolExecutor(max_workers=FEISHU_HIGHLIGHT_LIMIT) as pool:
         briefs = list(pool.map(_feishu_chinese_brief, highlights))
     blocks = ["**今日重点**"]
-    for index, (item, brief) in enumerate(zip(highlights, briefs), 1):
+    footer = [
+        f"采集状态：成功 {status.get('ok', 0)}，失败 {status.get('failed', 0)}，入选 {len(items)}",
+        "[查看完整日报](https://tripo-daily.vercel.app/)",
+    ]
+    markdown = {"tag": "markdown", "content": ""}
+    message = {
+        "msg_type": "interactive",
+        "card": {
+            "header": {"title": {"tag": "plain_text", "content": f"{day} Tripo AI 舆情日报"}, "template": "blue"},
+            "elements": [markdown],
+        },
+    }
+    for item, brief in zip(highlights, briefs):
         title = _feishu_markdown_text(item.title)
         url = quote(item.url, safe=":/?#[]@!$&'*+,;=%~")
         source = _feishu_markdown_text(item.attribution or item.source)
         stage = {"published": "【论文·正式发表】 ", "preprint": "【论文·预印本】 "}.get(
             item.paper_stage, f"【{source}】 " if source else "",
         )
-        blocks.append(f"**{index}. {stage}[{title}]({url})**\n{_feishu_markdown_text(brief)}")
+        block = f"**{len(blocks)}. {stage}[{title}]({url})**\n{_feishu_markdown_text(brief)}"
+        markdown["content"] = "\n\n".join([*blocks, block, *footer])
+        # Match the ASCII JSON encoding used by requests.post(json=...).
+        if len(json.dumps(message)) <= _FEISHU_CARD_BYTE_LIMIT:
+            blocks.append(block)
     if not highlights:
         blocks.append("本次日报暂无符合重点标准的可核验动态。")
-    blocks.append(f"采集状态：成功 {status.get('ok', 0)}，失败 {status.get('failed', 0)}，入选 {len(items)}")
-    blocks.append("[查看完整日报](https://tripo-daily.vercel.app/)")
-    return {
-        "msg_type": "interactive",
-        "card": {
-            "header": {"title": {"tag": "plain_text", "content": f"{day} Tripo AI 舆情日报"}, "template": "blue"},
-            "elements": [{"tag": "markdown", "content": "\n\n".join(blocks)}],
-        },
-    }
+    elif len(blocks) == 1:
+        blocks.append("本次重点超出卡片容量，详见完整日报。")
+    markdown["content"] = "\n\n".join(blocks + footer)
+    return message
 
 
 def send_feishu(day, status, items):

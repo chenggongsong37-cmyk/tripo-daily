@@ -46,11 +46,29 @@ def test_web_and_feishu_highlight_substantive_in_window_progress(monkeypatch):
     web_highlights = report.split("## 今日要点", 1)[1].split("## 自身动态", 1)[0]
     rows = [{**item.__dict__, "published": item.published.isoformat()} for item in chosen]
     push = build_feishu_card(DAY, {}, rows)["card"]["elements"][0]["content"]
-    for output in (web_highlights, push):
-        assert output.count("https://example.com/") == 5
-        assert sorted(highlights, key=lambda item: output.index(item.url)) == highlights
-        assert "【示例频道】" in output
+    assert web_highlights.count("https://example.com/") == 5
+    assert push.count("https://example.com/") == 6
+    assert sorted(highlights, key=lambda item: web_highlights.index(item.url)) == highlights
+    ordered_push = highlights + [candidates[0]]
+    assert sorted(ordered_push, key=lambda item: push.index(item.url)) == ordered_push
+    assert "【示例频道】" in web_highlights and "【示例频道】" in push
     assert "项目覆盖 10 家门店。" in push
+
+
+def test_daily_news_pool_keeps_candidates_beyond_the_website_limit():
+    start, end = window_for(DAY)
+    stories = [
+        article("Tripo AI 发布网格编辑功能", "mesh"),
+        article("人形机器人部署 10 家零售门店", "robots"),
+        article("研究 Agent 改善 10 项基准表现", "benchmarks"),
+        article("出版商就 AI 训练数据提起版权诉讼", "copyright"),
+        article("算力服务商获得债务融资并采购芯片", "compute"),
+        article("Meshy 推出可独立编辑的模型分件功能", "parts"),
+    ]
+    newer = article("行业观点", "commentary", "本文讨论 AI 3D 的行业背景。",
+                    published=parse_dt("2026-12-04T09:00:00+08:00"))
+    chosen = select_items([newer, *stories], start, end, limit=6)
+    assert {item.url for item in chosen} == {item.url for item in stories}
 
 
 def test_topic_keeps_an_in_window_original_over_google_redirects_and_later_reprints():
