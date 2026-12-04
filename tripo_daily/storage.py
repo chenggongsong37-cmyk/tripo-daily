@@ -1,8 +1,23 @@
 """Optional Supabase persistence and Feishu delivery via public REST APIs."""
 from __future__ import annotations
-import hashlib, hmac, json, os, time, base64
+import base64
+import hashlib
+import hmac
+import html
+import json
+import os
+import re
+import time
+from dataclasses import replace
 from datetime import datetime
+from urllib.parse import quote, urlsplit
+
 import requests
+
+from .core import (
+    Item, classify, clean_editorial_boilerplate, clean_text, in_window,
+    parse_dt, same_topic, select_top_stories, window_for,
+)
 
 def configured(): return bool(os.getenv("SUPABASE_URL") and os.getenv("SUPABASE_SERVICE_ROLE_KEY"))
 
@@ -21,12 +36,119 @@ def latest_report():
     url=os.environ["SUPABASE_URL"].rstrip("/")+"/rest/v1/daily_reports?select=*&order=report_date.desc&limit=1"
     r=requests.get(url,headers=_headers(),timeout=6); r.raise_for_status(); rows=r.json(); return rows[0] if rows else None
 
+_FEISHU_LIMIT = 5
+_SENTENCE_BREAK = re.compile(r"(?<=[。！？])\s*|(?<!\b[A-Z]\.)(?<=[.!?])\s+")
+_PROMO_STARTS = (
+    "作者：", "编辑：", "点开这篇", "点击阅读", "阅读全文", "更多细节", "欢迎关注", "扫码",
+    "read more", "continue reading", "click here", "subscribe", "follow us",
+)
+
+
+def _article_brief(item: Item) -> str:
+    """Use one sentence of public source text, preferring the feed abstract."""
+    title = item.title.casefold().rstrip("。.!！")
+    for raw in (item.summary, item.content):
+        text = clean_editorial_boilerplate(raw)
+        for sentence in _SENTENCE_BREAK.split(text):
+            sentence = sentence.strip()
+            if (
+                len(sentence) < 12
+                or sentence.endswith(("?", "？"))
+                or sentence.casefold().rstrip("。.!！") == title
+                or sentence.casefold().startswith(_PROMO_STARTS)
+            ):
+                continue
+            if len(sentence) > 180:
+                excerpt = sentence[:179]
+                # End a long excerpt at a clause or word break if possible.
+                cut = max(excerpt.rfind(mark) for mark in "，；,; ")
+                return (excerpt[:cut] if cut >= 90 else excerpt).rstrip() + "…"
+            return sentence
+    return ""
+
+
+def _feishu_highlights(day, rows):
+    start, end = window_for(day)
+    candidates = []
+    headline_priority = {}
+    for row in rows:
+        title = clean_text(row.get("title"))
+        url = row.get("url") or ""
+        try:
+            link = urlsplit(url)
+        except ValueError:
+            continue
+        if not title or link.scheme not in {"https", "http"} or not link.hostname:
+            continue
+        article = Item(
+            title=title,
+            url=url,
+            source=row.get("source") or "",
+            published=parse_dt(row.get("published")),
+            verified=row.get("verified", True),
+            summary=row.get("summary") or "",
+            content=row.get("content") or "",
+            related_articles=row.get("related_articles") or [],
+        )
+        if not article.verified or not in_window(article, start, end):
+            continue
+        brief = _article_brief(article)
+        # Rank by the headline and the source lead. A passing mention in a
+        # long article should not qualify it for a chat notification.
+        headline = classify(replace(article, summary="", content=""))
+        ranked = classify(replace(article, summary=brief, content=""))
+        if ranked.relevance <= 0 and headline.relevance <= 0:
+            continue
+        if headline.relevance > ranked.relevance:
+            ranked = replace(headline, summary=brief)
+        ranked.confidence = row.get("confidence") or ranked.confidence
+        headline_priority[ranked.id] = {"self": 2, "competitor": 1}.get(headline.section, 0)
+        candidates.append(ranked)
+
+    ranked_items = select_top_stories(candidates, limit=len(candidates))
+    ranked_items.sort(
+        key=lambda item: (headline_priority[item.id], bool(item.summary)),
+        reverse=True,
+    )
+    selected = []
+    for item in ranked_items:
+        if any(item.canonical_url == other.canonical_url or same_topic(item, other) for other in selected):
+            continue
+        selected.append(item)
+        if len(selected) == _FEISHU_LIMIT:
+            break
+    return selected
+
+
+def _feishu_markdown_text(text: str) -> str:
+    return re.sub(r"([\\`*_\[\]~])", r"\\\1", html.escape(text, quote=False))
+
+
+def build_feishu_card(day, status, items):
+    highlights = _feishu_highlights(day, items)
+    blocks = ["**今日重点**"]
+    for index, item in enumerate(highlights, 1):
+        title = _feishu_markdown_text(item.title)
+        brief = _feishu_markdown_text(item.summary or "公开来源仅提供标题，详细内容待核验。")
+        url = quote(item.url, safe=":/?#[]@!$&'*+,;=%~")
+        blocks.append(f"**{index}. [{title}]({url})**\n{brief}")
+    if not highlights:
+        blocks.append("本次日报暂无符合重点标准的可核验动态。")
+    blocks.append(f"采集状态：成功 {status.get('ok', 0)}，失败 {status.get('failed', 0)}，入选 {len(items)}")
+    blocks.append("[查看完整日报](https://tripo-daily.vercel.app/)")
+    return {
+        "msg_type": "interactive",
+        "card": {
+            "header": {"title": {"tag": "plain_text", "content": f"{day} Tripo AI 舆情日报"}, "template": "blue"},
+            "elements": [{"tag": "markdown", "content": "\n\n".join(blocks)}],
+        },
+    }
+
+
 def send_feishu(day, status, items):
     webhook=os.getenv("FEISHU_WEBHOOK_URL")
     if not webhook: return False
-    lines=[]
-    for item in items[:5]: lines.append(f"• [{item['title']}]({item['url']})：{item.get('impact','待观察')}")
-    content={"msg_type":"interactive","card":{"header":{"title":{"tag":"plain_text","content":f"{day} Tripo AI 舆情日报"},"template":"blue"},"elements":[{"tag":"markdown","content":f"**采集状态**：成功 {status.get('ok',0)}，失败 {status.get('failed',0)}，入选 {len(items)}\n\n"+"\n".join(lines)+"\n\n[查看完整日报](https://tripo-daily.vercel.app/)"}]}}
+    content = build_feishu_card(day, status, items)
     secret=os.getenv("FEISHU_SIGNING_SECRET")
     if secret:
         timestamp=str(int(time.time())); string_to_sign=f"{timestamp}\n{secret}".encode(); sign=base64.b64encode(hmac.new(string_to_sign,digestmod=hashlib.sha256).digest()).decode(); content.update({"timestamp":timestamp,"sign":sign})

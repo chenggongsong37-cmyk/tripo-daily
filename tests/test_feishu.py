@@ -1,0 +1,81 @@
+from unittest.mock import Mock
+
+from tripo_daily.storage import build_feishu_card, send_feishu
+
+
+DAY = "2026-12-04"
+
+
+def story(title, slug, summary="", **metadata):
+    return {
+        "title": title,
+        "url": f"https://example.com/{slug}",
+        "source": "示例媒体",
+        "published": "2026-12-04T08:00:00+08:00",
+        "summary": summary,
+        **metadata,
+    }
+
+
+def test_push_prioritizes_relevant_topics_and_includes_one_source_sentence(monkeypatch):
+    rows = [
+        story(f"Celebrity interview {n}", f"gossip-{n}", section="priority_media")
+        for n in range(5)
+    ] + [
+        story(
+            "PICO 新头显上市", "headset", "这款头显增加了两款机身配色。",
+            content="报道末尾还提到 Tripo AI 3D。", section="self",
+        ),
+        story("Meshy 更新三维生成工具", "meshy-reprint"),
+        story(
+            "Meshy 更新三维生成工具", "meshy",
+            "Meshy 更新三维生成工具，新增材质编辑功能。更多细节见原文。",
+        ),
+        story(
+            "Tripo AI 发布新功能 [测试版]", "tripo(p2)",
+            "Tripo AI P2.0 新增四边面网格导出，可用于游戏资产制作。第二句不进入播报。",
+        ),
+        story("VAST 发布旧版工具", "yesterday", published="2026-12-02T08:00:00+08:00"),
+        story("Tripo AI 发布待核验功能", "unverified", verified=False),
+    ]
+
+    monkeypatch.setenv("FEISHU_WEBHOOK_URL", "https://example.invalid/feishu")
+    monkeypatch.delenv("FEISHU_SIGNING_SECRET", raising=False)
+    post = Mock()
+    post.return_value.json.return_value = {"code": 0}
+    monkeypatch.setattr("tripo_daily.storage.requests.post", post)
+
+    assert send_feishu(DAY, {"ok": 12, "failed": 1}, rows)
+    post.assert_called_once()
+    card = post.call_args.kwargs["json"]["card"]
+    text = card["elements"][0]["content"]
+    assert "**1. [Tripo AI 发布新功能" in text
+    assert "https://example.com/tripo%28p2%29" in text
+    assert "Tripo AI P2.0 新增四边面网格导出，可用于游戏资产制作。" in text
+    assert "第二句不进入播报" not in text
+    assert text.count("https://example.com/meshy") == 1
+    assert "Meshy 更新三维生成工具，新增材质编辑功能。" in text
+    assert all(word not in text for word in ("Celebrity", "PICO", "yesterday", "unverified"))
+    assert "查看完整日报" in text
+
+
+def test_digest_caps_the_count_and_marks_missing_public_details():
+    rows = [
+        story("三启万物发布测试工作台", "workspace"),
+        story("Tripo AI 推出手机扫描功能", "scanner"),
+        story("JuJuBit 更新雕塑打印管线", "printing"),
+        story("Meshy 更新贴图处理", "texture"),
+        story("腾讯混元新增批量渲染服务", "rendering"),
+        story("监管机构发布 AI 训练数据版权规则", "policy"),
+    ]
+    text = build_feishu_card(DAY, {}, rows)["card"]["elements"][0]["content"]
+    assert text.count("https://example.com/") == 5
+    assert "公开来源仅提供标题，详细内容待核验。" in text
+    assert "https://example.com/policy" not in text
+
+
+def test_digest_reports_when_no_relevant_story_is_found():
+    rows = [story("法式餐厅菜单更新", "menu", section="priority_media")]
+    text = build_feishu_card(DAY, {}, rows)["card"]["elements"][0]["content"]
+    assert "暂无符合重点标准的可核验动态" in text
+    assert "https://example.com/menu" not in text
