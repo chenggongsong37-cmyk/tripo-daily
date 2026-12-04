@@ -175,6 +175,18 @@
     "type": "媒体聚合（VC 融资）"
   },
   {
+    "name": "TechCrunch 官方 RSS",
+    "url": "https://techcrunch.com/feed/",
+    "type": "媒体官方 RSS（公开内容）",
+    "priority_media": "TechCrunch"
+  },
+  {
+    "name": "SCMP 科技 官方 RSS",
+    "url": "https://www.scmp.com/rss/36/feed",
+    "type": "媒体官方 RSS（公开摘要）",
+    "priority_media": "SCMP"
+  },
+  {
     "name": "TechCrunch 当日全部报道",
     "url": "https://news.google.com/rss/search?q=site%3Atechcrunch.com&hl=en-US&gl=US&ceid=US%3Aen",
     "type": "重点媒体（Google News 公开聚合）",
