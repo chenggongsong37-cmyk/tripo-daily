@@ -10,6 +10,7 @@ except ImportError:  # 允许未安装可选依赖时仍运行样本/本地模�
 from urllib.request import Request, urlopen
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from .core import *
+from .creators import CREATOR_REPORT_LIMIT, CREATOR_SECTION, CREATOR_SOURCE_TYPE
 from .editorial import FEISHU_HIGHLIGHT_LIMIT, headline_key, publisher_link
 from .research import research_resources, research_venue
 
@@ -124,6 +125,8 @@ def collect(sources, sample=False, *, report_day=None):
             with urlopen(Request(url, headers={"User-Agent":os.getenv("USER_AGENT","tripo-daily/0.1")}), timeout=9) as resp: body=resp.read()
         if s.get("adapter") in {"gdelt","semantic_scholar","openalex","crossref","hf_papers","federal_register"}:
             items = json_items(json.loads(body),s)
+        elif s.get("adapter") == "youtube_creator":
+            items = parse_creator_feed(body, s["name"], s["creator_channel"])
         else:
             items = parse_feed(body, s["name"], s.get("type", "媒体报道"), arxiv=s.get("adapter") == "arxiv")
         if s.get("priority_media"):
@@ -173,6 +176,26 @@ def _select_research(candidates, start, end, limit=4):
     return selected
 
 
+def _select_creator_posts(candidates, start, end):
+    qualified = (
+        item for item in candidates
+        if item.source_type == CREATOR_SOURCE_TYPE and item.relevance > 0
+        and item.verified and in_window(item, start, end)
+    )
+    selected = []
+    authors = set()
+    for item in sorted(qualified, key=lambda i: (i.relevance, i.published), reverse=True):
+        if item.source in authors or any(
+            item.canonical_url == other.canonical_url or same_topic(item, other) for other in selected
+        ):
+            continue
+        selected.append(item)
+        authors.add(item.source)
+        if len(selected) >= CREATOR_REPORT_LIMIT:
+            break
+    return selected
+
+
 def select_items(candidates, start, end, limit=30):
     priority = []
     seen_urls, seen_titles = set(), set()
@@ -187,7 +210,7 @@ def select_items(candidates, start, end, limit=30):
     priority.sort(key=lambda i: i.published, reverse=True)
 
     regular = dedupe(
-        [i for i in candidates if i.section not in {"priority_media", "research"}
+        [i for i in candidates if i.section not in {"priority_media", "research", CREATOR_SECTION}
          and (i.sample or (i.published is not None and i.published < end and i.relevance > 0))],
         start=start, end=end,
     )
@@ -202,7 +225,7 @@ def select_items(candidates, start, end, limit=30):
             break
         news_ids.add(item.id)
     news = [i for i in current if i.id in news_ids]
-    return priority + news + _select_research(candidates, start, end)
+    return priority + news + _select_research(candidates, start, end) + _select_creator_posts(candidates, start, end)
 
 def run(day, sample=False, preview=False, db="data/tripo.db", sources=DEFAULT_SOURCES):
     start,end=window_for(day); raw, failures, ok=collect(sources_config(sources),sample,report_day=day); candidates=[classify(i) for i in raw]; chosen=select_items(candidates,start,end); pending=dedupe([i for i in candidates if i.published is None and i.relevance>0])

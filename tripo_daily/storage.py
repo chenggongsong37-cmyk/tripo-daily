@@ -20,6 +20,7 @@ from .core import (
     parse_dt, select_top_stories, translate_to_chinese,
     window_for,
 )
+from .creators import CREATOR_SECTION
 from .editorial import FEISHU_HIGHLIGHT_LIMIT
 
 def configured(): return bool(os.getenv("SUPABASE_URL") and os.getenv("SUPABASE_SERVICE_ROLE_KEY"))
@@ -51,7 +52,8 @@ _PROMO_STARTS = (
 def _article_brief(item: Item) -> str:
     """Use one sentence of public source text, preferring the feed abstract."""
     title = item.title.casefold().rstrip("。.!！")
-    for raw in (item.summary, item.content):
+    excerpts = (item.content,) if item.section == CREATOR_SECTION else (item.summary, item.content)
+    for raw in excerpts:
         text = clean_editorial_boilerplate(raw)
         for sentence in _SENTENCE_BREAK.split(text):
             sentence = sentence.strip()
@@ -151,6 +153,8 @@ def build_feishu_card(day, status, items):
         stage = {"published": "【论文·正式发表】 ", "preprint": "【论文·预印本】 "}.get(
             item.paper_stage, f"【{source}】 " if source else "",
         )
+        if item.section == CREATOR_SECTION:
+            stage = f"【KOL/KOC · {source}】 "
         block = f"**{len(blocks)}. {stage}[{title}]({url})**\n{_feishu_markdown_text(brief)}"
         markdown["content"] = "\n\n".join([*blocks, block, *footer])
         # Match the ASCII JSON encoding used by requests.post(json=...).
