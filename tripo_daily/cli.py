@@ -10,6 +10,7 @@ except ImportError:  # 允许未安装可选依赖时仍运行样本/本地模�
 from urllib.request import Request, urlopen
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from .core import *
+from .editorial import HIGHLIGHT_LIMIT, headline_key, publisher_link
 from .research import research_resources, research_venue
 
 ROOT=Path(__file__).resolve().parents[1]; DEFAULT_SOURCES=ROOT/"config/sources.json"
@@ -173,12 +174,34 @@ def _select_research(candidates, start, end, limit=4):
 
 
 def select_items(candidates, start, end, limit=30):
-    priority=[]; seen=set()
-    for item in sorted(candidates, key=lambda x: x.published or datetime.min.replace(tzinfo=UTC), reverse=True):
-        if item.section == "priority_media" and in_window(item,start,end) and item.canonical_url not in seen:
-            priority.append(item); seen.add(item.canonical_url)
-    regular=dedupe([i for i in candidates if i.section not in {"priority_media", "research"} and (i.sample or (i.published is not None and i.relevance>0))])
-    news = [i for i in regular if i.sample or topic_has_window_article(i,start,end)][:limit]
+    priority = []
+    seen_urls, seen_titles = set(), set()
+    media = [item for item in candidates if item.section == "priority_media" and in_window(item, start, end)]
+    for item in sorted(media, key=lambda i: (publisher_link(i.url), i.published), reverse=True):
+        key = (item.attribution, headline_key(item.title, item.attribution))
+        if item.canonical_url in seen_urls or key in seen_titles:
+            continue
+        priority.append(item)
+        seen_urls.add(item.canonical_url)
+        seen_titles.add(key)
+    priority.sort(key=lambda i: i.published, reverse=True)
+
+    regular = dedupe(
+        [i for i in candidates if i.section not in {"priority_media", "research"}
+         and (i.sample or (i.published is not None and i.published < end and i.relevance > 0))],
+        start=start, end=end,
+    )
+    current = sorted(
+        (i for i in regular if i.sample or topic_has_window_article(i, start, end)),
+        key=lambda i: i.published or datetime.min.replace(tzinfo=UTC), reverse=True,
+    )
+    featured = select_top_stories(current, limit=min(HIGHLIGHT_LIMIT, limit), start=start, end=end)
+    news_ids = {i.id for i in featured}
+    for item in current:
+        if len(news_ids) >= limit:
+            break
+        news_ids.add(item.id)
+    news = [i for i in current if i.id in news_ids]
     return priority + news + _select_research(candidates, start, end)
 
 def run(day, sample=False, preview=False, db="data/tripo.db", sources=DEFAULT_SOURCES):

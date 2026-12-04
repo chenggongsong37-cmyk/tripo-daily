@@ -10,6 +10,7 @@ from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 from xml.etree import ElementTree as ET
 
+from .editorial import HIGHLIGHT_LIMIT, headline_key, news_signal, publisher_link
 from .research import arxiv_venue, research_evidence, research_resources, research_topic
 try:
     from zoneinfo import ZoneInfo
@@ -240,6 +241,49 @@ def window_for(day: str | datetime, tz=CN):
     end = datetime(day.year, day.month, day.day, 10, 30, tzinfo=tz).astimezone(UTC)
     return end - timedelta(days=1), end
 
+
+def _matches_name(text: str, names):
+    lowered = text.casefold()
+    return [
+        name for name in names
+        if (
+            re.search(rf"(?<![a-z0-9]){re.escape(name.casefold())}(?![a-z0-9])", lowered)
+            if name.isascii() else name.casefold() in lowered
+        )
+    ]
+
+
+def _news_subject(item: Item) -> str:
+    return f"{item.title} {item.source}" if "官方" in item.source_type else item.title
+
+
+def _self_names(subject: str) -> list[str]:
+    names = _matches_name(subject, SELF_KEYWORDS)
+    if re.search(r"\bVAST\b", subject):
+        names.insert(0, "VAST")
+    return names
+
+
+def editorial_lead(item: Item) -> str:
+    title = headline_key(clean_text(item.title), item.attribution)
+    for raw in (item.summary, item.content):
+        text = clean_editorial_boilerplate(raw)[:420]
+        key = headline_key(text, item.attribution)
+        if key and key != title:
+            return text
+    return ""
+
+
+def _item_news_signal(item: Item, lead: str, *, direct: bool):
+    title = clean_text(item.title)
+    if item.source_type == "竞品官方代码发布" and "/releases/tag/" in item.url:
+        lead = f"正式发布 {lead}"
+    signal = news_signal(title, lead, direct=direct)
+    if signal and not direct and signal.area != "Physical AI 落地" and _matches_name(title, AUTOMOTIVE_KEYWORDS):
+        return None
+    return signal
+
+
 def classify(item: Item, keywords=None, competitors=None):
     if not item.paper_stage and item.source_type == "研究论文":
         item.paper_stage = "preprint"  # Stored reports from before paper metadata.
@@ -266,11 +310,15 @@ def classify(item: Item, keywords=None, competitors=None):
     automotive_hits = [k for k in AUTOMOTIVE_KEYWORDS if k.lower() in text]
     watchlist_hits = [name for name, aliases in INDUSTRY_WATCHLIST_ALIASES.items() if any(alias.lower() in text for alias in aliases)]
     digest_marker = any(marker in item.title.lower() for marker in ("早报", "早知道", "日报", "morning brief", "daily brief"))
+    subject = _news_subject(item)
+    item.competitor = None
     for c in competitors:
         aliases = COMPETITOR_ALIASES.get(c, (c.lower(),))
-        if any(alias.lower() in text for alias in aliases): item.competitor = c
-    self_hits = [k for k in SELF_KEYWORDS if k.lower() in text]
-    if re.search(r"\bVAST\b", raw_text): self_hits.insert(0, "VAST")
+        if _matches_name(subject, aliases):
+            item.competitor = c
+            break
+    self_hits = _self_names(subject)
+    signal = _item_news_signal(item, editorial_lead(item), direct=bool(self_hits or item.competitor))
     if self_hits and item.section != "priority_media":
         item.section = "self"
         item.relevance = max(item.relevance, .9)
@@ -280,7 +328,7 @@ def classify(item: Item, keywords=None, competitors=None):
         return item
     explicit_core_title = bool([k for k in CORE_INDUSTRY_KEYWORDS if k.lower() in item.title.lower()] or item.competitor or watchlist_hits)
     policy_relevant = bool(policy_hits and business_hits)
-    business_context = bool(core_hits or item.competitor or watchlist_hits)
+    business_context = bool(core_hits or item.competitor or watchlist_hits or signal)
     if global_hits and business_context and item.section != "priority_media": item.section = "china_global"
     if funding_hits and business_context and item.section != "priority_media": item.section = "vc_funding"
     if item.competitor and item.section != "priority_media": item.section = "competitor"
@@ -297,7 +345,8 @@ def classify(item: Item, keywords=None, competitors=None):
         item.impact = "待观察"
         item.confidence = "低" if not item.published or not item.verified else ("高" if item.content else "中")
         return item
-    if automotive_hits and not item.competitor and item.section != "priority_media":
+    physical_ai = signal is not None and signal.area == "Physical AI 落地"
+    if automotive_hits and not item.competitor and not physical_ai and item.section != "priority_media":
         item.relevance = 0
         item.section = "industry"
         item.reason = f"排除汽车泛行业信息：命中“{automotive_hits[0]}”，不属于 Tripo AI 3D 关注范围"
@@ -305,6 +354,9 @@ def classify(item: Item, keywords=None, competitors=None):
         item.confidence = "低" if not item.published or not item.verified else ("高" if item.content else "中")
         return item
     reasons = ([f"行业监测：{watchlist_hits[0]}"] if watchlist_hits else []) + hits[:4] + global_hits[:1] + funding_hits[:1] + ([f"政策影响链：{policy_hits[0]} → {business_hits[0]}"] if policy_relevant else [])
+    if signal:
+        item.relevance = max(item.relevance, .65)
+        reasons.insert(0, f"{signal.area}｜{signal.action}")
     item.reason = "；".join(reasons) or "未命中配置关键词"
     item.impact = "机会" if any(x in text for x in ("launch", "发布", "突破", "funding", "融资")) else ("风险" if any(x in text for x in ("ban", "control", "监管", "版权", "export")) else "待观察")
     item.confidence = "低" if not item.published or not item.verified else ("高" if item.content else "中")
@@ -343,15 +395,22 @@ def same_topic(a: Item, b: Item) -> bool:
     close_in_time = bool(a.published and b.published and abs((a.published-b.published).total_seconds()) <= 7*86400)
     # A distinctive shared entity plus time proximity handles different angles
     # on one event (launch, funding, interview). Otherwise require more context.
-    return bool(shared_entities and close_in_time and len(shared_terms) >= 1)
+    return bool(shared_entities and close_in_time and (shared_terms - shared_entities))
 
-def dedupe(items):
+def dedupe(items, *, start=None, end=None):
     """Merge reports about the same topic while preserving every source link."""
     out=[]; seen_urls={}
-    # Newest report becomes the topic's representative; older reports remain
-    # attached as evidence and contribute to cumulative volume.
-    for i in sorted(items, key=lambda x: (x.published or datetime.min.replace(tzinfo=UTC), x.relevance), reverse=True):
-        norm = re.sub(r"\W", "", i.title.lower())
+    has_window = start is not None and end is not None
+
+    def order(item):
+        return (
+            has_window and in_window(item, start, end),
+            has_window and item.verified and publisher_link(item.url),
+            item.published or datetime.min.replace(tzinfo=UTC),
+            item.relevance,
+        )
+
+    for i in sorted(items, key=order, reverse=True):
         match = seen_urls.get(i.canonical_url)
         if match is None:
             for candidate in out:
@@ -383,33 +442,61 @@ def topic_stats(item: Item):
         span = local[0].strftime("%m-%d %H:%M") if len(local) == 1 else f"{local[0]:%m-%d %H:%M} ～ {local[-1]:%m-%d %H:%M}"
     return articles, len(sources), span
 
-def select_top_stories(items: list[Item], limit: int = 5) -> list[Item]:
-    """Select editorial highlights with an explicit Tripo/VAST relevance gate."""
-    eligible = []
+def select_top_stories(items: list[Item], limit: int = HIGHLIGHT_LIMIT, *, start=None, end=None) -> list[Item]:
+    """Rank verifiable changes, using the same criteria on web and Feishu."""
+    if limit <= 0:
+        return []
+    ranked = []
+    event_weights = {
+        "部署与应用": 18, "实测与评估": 16, "治理与风险": 17,
+        "技术与产品发布": 15, "业务与资金进展": 9,
+    }
     for item in items:
-        # Priority-media monitoring is deliberately broad, but unrelated
-        # headlines must not displace actual AI 3D intelligence in highlights.
-        if item.section == "priority_media" and item.reason == "未命中配置关键词" and not item.competitor:
+        if not item.verified or not item.published or not publisher_link(item.url):
             continue
-        eligible.append(item)
-
-    def score(item: Item):
-        text = f"{item.title} {item.summary} {item.reason}".lower()
-        direct_3d = item.section == "research" or any(k.lower() in text for k in ("AI 3D", "3D generation", "三维生成", "3D asset", "世界模型", "world model", "空间智能", "spatial intelligence"))
-        policy_chain = "政策影响链" in item.reason
-        section_weight = {"competitor": 50, "research": 33, "china_global": 24, "vc_funding": 22, "industry": 12, "priority_media": 8}.get(item.section, 0)
-        published = item.published.timestamp() if item.published else 0
-        return (
-            (100 if item.competitor else 0)
-            + (55 if direct_3d else 0)
-            + (35 if policy_chain else 0)
-            + section_weight
-            + item.relevance * 30
-            + min(len(item.related_articles), 5) * 4
-            + (5 if item.confidence == "高" else 2 if item.confidence == "中" else 0),
-            published,
+        if start is not None and end is not None and not in_window(item, start, end):
+            continue
+        lead = editorial_lead(item)
+        if item.paper_stage:
+            if item.relevance <= 0:
+                continue
+            ranked.append((68 + item.relevance * 25 + (4 if lead else 0), item, "论文发布"))
+            continue
+        is_own = bool(_self_names(_news_subject(item)))
+        signal = _item_news_signal(item, lead, direct=bool(is_own or item.competitor))
+        if signal is None:
+            continue
+        score = (
+            (154 if is_own else 144 if item.competitor else 69)
+            + event_weights[signal.action]
+            + (6 if signal.measured else 0)
+            + (4 if signal.from_headline else 0)
+            + (3 if lead else 0)
         )
-    return sorted(eligible, key=score, reverse=True)[:limit]
+        ranked.append((score, item, signal.area))
+
+    # Leave room for another relevant area when scores are close.
+    first_area = set()
+    balanced = []
+    for score, item, area in sorted(ranked, key=lambda row: (row[0], row[1].published), reverse=True):
+        if area != "自身与竞品" and area in first_area:
+            score -= 5
+        first_area.add(area)
+        balanced.append((score, item, area))
+
+    selected = []
+    area_counts = {}
+    for _, item, area in sorted(balanced, key=lambda row: (row[0], row[1].published), reverse=True):
+        if area != "自身与竞品" and area_counts.get(area, 0) >= 2:
+            continue
+        if any(item.canonical_url == other.canonical_url or same_topic(item, other) for other in selected):
+            continue
+        selected.append(item)
+        area_counts[area] = area_counts.get(area, 0) + 1
+        if len(selected) >= limit:
+            break
+    return selected
+
 
 def topic_digest(item: Item) -> str:
     """One conservative digest for a merged topic, using only fetched text."""
@@ -552,8 +639,10 @@ def parse_feed(xml: str | bytes, source: str, source_type="媒体报道", *, arx
 def render_report(day, start, end, items, status, failures=(), pending=()):
     d=end.astimezone(CN); weekday="一二三四五六日"[d.weekday()]
     lines=[f"# {d.year}年{d.month}月{d.day}日 星期{weekday}｜Tripo AI 舆情与行业日报", "", f"覆盖窗口：{start.astimezone(CN):%Y-%m-%d %H:%M} ～ {end.astimezone(CN):%Y-%m-%d %H:%M}（北京时间）", f"生成时间：{datetime.now(UTC).astimezone(CN):%Y-%m-%d %H:%M}", f"采集状态：成功来源数 {status.get('ok',0)}，失败来源数 {status.get('failed',0)}，候选数 {status.get('candidates',0)}，入选数 {len(items)}" + ("；覆盖不完整" if failures else ""), "", "## 今日要点"]
-    top_stories = select_top_stories(items)
-    for i in top_stories: lines.append(f"- [{i.title}]({i.url}) — {i.impact}：{i.reason}")
+    top_stories = select_top_stories(items, start=start, end=end)
+    for item in top_stories:
+        source = item.attribution if item.section == "priority_media" else item.source
+        lines.append(f"- 【{source or item.source}】[{item.title}]({item.url}) — {item.reason}")
     if not top_stories: lines.append("- 本窗口暂无与 Tripo/VAST 有明确关联的可核验要点。")
     lines += ["", "## 自身动态"]
     self_items = [i for i in items if i.section == "self"]

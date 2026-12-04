@@ -49,7 +49,7 @@ def test_push_prioritizes_relevant_topics_and_includes_one_source_sentence(monke
     post.assert_called_once()
     card = post.call_args.kwargs["json"]["card"]
     text = card["elements"][0]["content"]
-    assert "**1. [Tripo AI 发布新功能" in text
+    assert "**1. 【示例媒体】 [Tripo AI 发布新功能" in text
     assert "https://example.com/tripo%28p2%29" in text
     assert "Tripo AI P2.0 新增四边面网格导出，可用于游戏资产制作。" in text
     assert "第二句不进入播报" not in text
@@ -101,7 +101,7 @@ def test_digest_uses_chinese_notice_when_mixed_language_translation_fails(monkey
     original = "NVIDIA comments on 出口管制 and its plans to comply with the rules."
     translate = Mock(return_value=original)
     monkeypatch.setattr("tripo_daily.storage.translate_to_chinese", translate)
-    rows = [story("NVIDIA discusses AI chip export controls", "export-controls", original)]
+    rows = [story("NVIDIA comments as new AI chip export controls restrict sales", "export-controls", original)]
 
     text = build_feishu_card(DAY, {}, rows)["card"]["elements"][0]["content"]
     translate.assert_called_once()
