@@ -10,11 +10,14 @@ except ImportError:  # 允许未安装可选依赖时仍运行样本/本地模�
 from urllib.request import Request, urlopen
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from .core import *
-from .creators import CREATOR_REPORT_LIMIT, CREATOR_SECTION, CREATOR_SOURCE_TYPE
+from .creator_sources import parse_bluesky_feed, parse_creator_rss, parse_github_issues, youtube_search_items
+from .creators import CREATOR_REPORT_LIMIT, CREATOR_SECTION, CREATOR_SOURCE_TYPES
 from .editorial import FEISHU_HIGHLIGHT_LIMIT, headline_key, publisher_link
 from .research import research_resources, research_venue
 
 ROOT=Path(__file__).resolve().parents[1]; DEFAULT_SOURCES=ROOT/"config/sources.json"
+CREATOR_ADAPTERS = {"youtube_creator", "bluesky_creator", "creator_rss", "github_creator", "youtube_search"}
+
 def sources_config(path):
     if not Path(path).exists(): return []
     return json.loads(Path(path).read_text())
@@ -63,15 +66,18 @@ def _hf_paper(entry, source):
     )
 
 
-def _source_url(source, publication_day):
+def _source_url(source, publication_day, start):
     url = source["url"]
     adapter = source.get("adapter")
-    if adapter not in {"crossref", "hf_papers"}:
+    if adapter not in {"crossref", "hf_papers", "github_creator"}:
         return url
     parts = urlsplit(url)
     query = dict(parse_qsl(parts.query))
     if adapter == "hf_papers":
         query["date"] = publication_day
+    elif adapter == "github_creator":
+        repositories = " ".join(f"repo:{repository}" for repository in source["creator_repositories"])
+        query["q"] = f"{repositories} is:issue created:>={start:%Y-%m-%dT%H:%M:%SZ}"
     else:
         filters = [query["filter"]] if query.get("filter") else []
         filters.extend((f"from-pub-date:{publication_day}", f"until-pub-date:{publication_day}"))
@@ -84,9 +90,13 @@ def collect(sources, sample=False, *, report_day=None):
     if sample:
         all_items=[Item("样本：Tripo AI 发布新的 3D 生成能力", "https://example.invalid/sample-tripo", "本地样本", "新闻稿", datetime.now(UTC)-timedelta(hours=2), "样本数据，仅用于演示。", sample=True), Item("样本：监管机构发布 AI 版权讨论稿", "https://example.invalid/sample-policy", "本地样本", "监管原文", datetime.now(UTC)-timedelta(hours=3), "样本数据，仅用于演示。", sample=True)]
         return all_items, [], 1
-    start, _ = window_for(report_day or datetime.now(CN))
+    start, end = window_for(report_day or datetime.now(CN))
     publication_day = start.astimezone(CN).date().isoformat()
-    enabled = [s for s in sources if s.get("enabled", True)]
+    youtube_key = os.getenv("YOUTUBE_DATA_API_KEY")
+    enabled = [
+        s for s in sources
+        if s.get("enabled", True) and (s.get("adapter") != "youtube_search" or youtube_key)
+    ]
     def json_items(payload, s):
         adapter=s.get("adapter"); source_type=s.get("type","公开 API")
         if adapter == "gdelt":
@@ -108,25 +118,38 @@ def collect(sources, sample=False, *, report_day=None):
         if adapter == "federal_register":
             return [Item(a.get("title") or "(无标题)", a.get("html_url") or a.get("pdf_url") or "", s["name"], source_type, parse_dt(a.get("publication_date")), a.get("abstract") or "", attribution="美国监管原文") for a in payload.get("results",[])]
         return []
-    def fetch(s):
-        url = _source_url(s, publication_day)
+    def read_body(url, timeout=9, attempts=2):
+        headers = {"User-Agent": os.getenv("USER_AGENT", "tripo-daily/0.1")}
         if requests:
-            headers={"User-Agent":os.getenv("USER_AGENT","tripo-daily/0.1")}
             # Public APIs occasionally throttle or return a transient 5xx.
             # Retry only those recoverable responses so a brief provider-side
             # fluctuation does not mark the whole daily report incomplete.
-            for attempt in range(2):
-                r=requests.get(url, timeout=9, headers=headers)
-                if r.status_code not in {429, 500, 502, 503, 504} or attempt == 1:
+            for attempt in range(attempts):
+                r = requests.get(url, timeout=timeout, headers=headers)
+                if r.status_code not in {429, 500, 502, 503, 504} or attempt == attempts - 1:
                     break
                 sleep(1.5 * (attempt + 1))
-            r.raise_for_status(); body=r.content
-        else:
-            with urlopen(Request(url, headers={"User-Agent":os.getenv("USER_AGENT","tripo-daily/0.1")}), timeout=9) as resp: body=resp.read()
-        if s.get("adapter") in {"gdelt","semantic_scholar","openalex","crossref","hf_papers","federal_register"}:
+            r.raise_for_status()
+            return r.content
+        with urlopen(Request(url, headers=headers), timeout=timeout) as response:
+            return response.read()
+
+    def fetch(s):
+        adapter = s.get("adapter")
+        if adapter == "youtube_search":
+            return youtube_search_items(s, start, end, youtube_key, read_body)
+        url = _source_url(s, publication_day, start)
+        body = read_body(url, 6, 1) if adapter in CREATOR_ADAPTERS else read_body(url)
+        if adapter in {"gdelt","semantic_scholar","openalex","crossref","hf_papers","federal_register"}:
             items = json_items(json.loads(body),s)
-        elif s.get("adapter") == "youtube_creator":
-            items = parse_creator_feed(body, s["name"], s["creator_channel"])
+        elif adapter == "youtube_creator":
+            items = parse_creator_feed(body, s.get("creator_author", s["name"]), s["creator_channel"])
+        elif adapter == "bluesky_creator":
+            items = parse_bluesky_feed(json.loads(body), s)
+        elif adapter == "creator_rss":
+            items = parse_creator_rss(body, s)
+        elif adapter == "github_creator":
+            items = parse_github_issues(json.loads(body), s)
         else:
             items = parse_feed(body, s["name"], s.get("type", "媒体报道"), arxiv=s.get("adapter") == "arxiv")
         if s.get("priority_media"):
@@ -179,7 +202,7 @@ def _select_research(candidates, start, end, limit=4):
 def _select_creator_posts(candidates, start, end):
     qualified = (
         item for item in candidates
-        if item.source_type == CREATOR_SOURCE_TYPE and item.relevance > 0
+        if item.source_type in CREATOR_SOURCE_TYPES and item.relevance > 0
         and item.verified and in_window(item, start, end)
     )
     selected = []

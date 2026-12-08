@@ -62,7 +62,7 @@ def _article_brief(item: Item) -> str:
             if (
                 len(sentence) < 12
                 or sentence.endswith(("?", "？"))
-                or sentence.casefold().rstrip("。.!！") == title
+                or (item.section != CREATOR_SECTION and sentence.casefold().rstrip("。.!！") == title)
                 or sentence.casefold().startswith(_PROMO_STARTS)
             ):
                 continue
@@ -133,7 +133,7 @@ def build_feishu_card(day, status, items):
             item.paper_stage, f"【{source}】 " if source else "",
         )
         if item.section == CREATOR_SECTION:
-            stage = f"【KOL/KOC · {source}】 "
+            stage = f"【KOL/KOC · {_feishu_markdown_text(item.source)}】 "
         block = f"**{len(blocks)}. {stage}[{title}]({url})**\n{_feishu_markdown_text(brief)}"
         markdown["content"] = "\n\n".join([*blocks, block, *footer])
         # Match the ASCII JSON encoding used by requests.post(json=...).

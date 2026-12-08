@@ -11,7 +11,8 @@ from urllib.parse import urlsplit, urlunsplit
 from xml.etree import ElementTree as ET
 
 from .creators import (
-    CREATOR_INDUSTRY, CREATOR_LABEL, CREATOR_SECTION, CREATOR_SOURCE_TYPE, creator_evidence,
+    CREATOR_INDUSTRY, CREATOR_LABEL, CREATOR_SECTION, CREATOR_SOURCE_TYPE, CREATOR_SOURCE_TYPES,
+    YOUTUBE_SEARCH_TYPE, creator_evidence,
 )
 from .editorial import HIGHLIGHT_LIMIT, headline_key, news_signal, publisher_link
 from .research import arxiv_venue, research_evidence, research_resources, research_topic
@@ -297,9 +298,9 @@ def _classify_creator(item: Item, competitors) -> Item:
         return item
 
     description = item.summary
-    subject = f"{clean_text(item.title)} {clean_text(description)[:420]}"
+    subject = f"{clean_text(item.title)} {clean_text(description)[:420]} {item.attribution}"
     industry = bool(CREATOR_INDUSTRY.search(subject))
-    own_names = set(_self_names(subject)) | set(_matches_name(subject, ("edenlive", "eden live")))
+    own_names = set(_self_names(subject)) | set(_matches_name(subject, ("edenlive", "eden live", "triposr", "triposg")))
     if not industry:
         own_names.difference_update({"VAST", "h3.1", "p1.0"})
     own = bool(own_names - {"vastdata"})
@@ -320,7 +321,8 @@ def _classify_creator(item: Item, competitors) -> Item:
         return item
 
     evidence = creator_evidence(item.title, description)
-    if evidence:
+    # New authors found by keyword need a measured comparison using the same input.
+    if evidence and (item.source_type != YOUTUBE_SEARCH_TYPE or evidence.weight >= .96):
         item.relevance = evidence.weight
         item.reason = f"{topic}｜{evidence.label}"
         item.confidence = "中"
@@ -329,7 +331,7 @@ def _classify_creator(item: Item, competitors) -> Item:
 
 
 def classify(item: Item, keywords=None, competitors=None):
-    if item.source_type == CREATOR_SOURCE_TYPE:
+    if item.source_type in CREATOR_SOURCE_TYPES:
         return _classify_creator(item, competitors or COMPETITORS)
     if not item.paper_stage and item.source_type == "研究论文":
         item.paper_stage = "preprint"  # Stored reports from before paper metadata.
@@ -503,7 +505,7 @@ def select_top_stories(items: list[Item], limit: int = HIGHLIGHT_LIMIT, *, start
         if start is not None and end is not None and not in_window(item, start, end):
             continue
         if item.section == CREATOR_SECTION:
-            if item.source_type == CREATOR_SOURCE_TYPE and item.relevance > 0:
+            if item.source_type in CREATOR_SOURCE_TYPES and item.relevance > 0:
                 ranked.append((78 + item.relevance * 17, item, CREATOR_LABEL))
             continue
         if item.source_type == "社交媒体公开线索":
@@ -700,7 +702,10 @@ def parse_feed(xml: str | bytes, source: str, source_type="媒体报道", *, arx
                     paper_resources=research_resources(summary, val("comment")),
                 ))
         else:
-            items.append(Item(title, link, source, source_type, parse_dt(val("pubDate","published","updated")), summary, content))
+            published = val("pubDate", "published")
+            if not published and source_type not in CREATOR_SOURCE_TYPES:
+                published = val("updated")
+            items.append(Item(title, link, source, source_type, parse_dt(published), summary, content))
     return items
 
 
