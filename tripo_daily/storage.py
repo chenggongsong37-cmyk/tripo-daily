@@ -9,19 +9,21 @@ import os
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import replace
 from datetime import datetime
 from urllib.parse import quote
 
 import requests
 
 from .core import (
-    Item, builtin_translate, classify, clean_editorial_boilerplate, clean_text,
-    parse_dt, select_top_stories, translate_to_chinese,
-    window_for,
+    Item, classify, clean_editorial_boilerplate, clean_text, parse_dt, select_top_stories, window_for,
 )
 from .creators import CREATOR_SECTION
 from .editorial import FEISHU_HIGHLIGHT_LIMIT
+
+FEISHU_DESTINATIONS = {
+    "default": ("FEISHU_WEBHOOK_URL", "FEISHU_SIGNING_SECRET"),
+    "secondary": ("FEISHU_SECONDARY_WEBHOOK_URL", "FEISHU_SECONDARY_SIGNING_SECRET"),
+}
 
 def configured(): return bool(os.getenv("SUPABASE_URL") and os.getenv("SUPABASE_SERVICE_ROLE_KEY"))
 
@@ -50,7 +52,7 @@ _PROMO_STARTS = (
 
 
 def _article_brief(item: Item) -> str:
-    """Use one sentence of public source text, preferring the feed abstract."""
+    """Use one sentence in the language of the public source."""
     title = item.title.casefold().rstrip("。.!！")
     excerpts = (item.content,) if item.section == CREATOR_SECTION else (item.summary, item.content)
     for raw in excerpts:
@@ -70,7 +72,9 @@ def _article_brief(item: Item) -> str:
                 cut = max(excerpt.rfind(mark) for mark in "，；,; ")
                 return (excerpt[:cut] if cut >= 90 else excerpt).rstrip() + "…"
             return sentence
-    return ""
+    if _HAN.search(item.title):
+        return "公开来源仅提供标题，详细内容待核验。"
+    return "Only the headline is available from the public source."
 
 
 def _feishu_highlights(day, rows):
@@ -98,41 +102,15 @@ def _feishu_highlights(day, rows):
         if article.title:
             candidates.append(classify(article))
 
-    selected = select_top_stories(candidates, limit=FEISHU_HIGHLIGHT_LIMIT, start=start, end=end)
-    return [replace(item, summary=_article_brief(item)) for item in selected]
+    return select_top_stories(candidates, limit=FEISHU_HIGHLIGHT_LIMIT, start=start, end=end)
 
 
 def _feishu_markdown_text(text: str) -> str:
     return re.sub(r"([\\`*_\[\]~])", r"\\\1", html.escape(text, quote=False))
 
 
-def _is_chinese_brief(text: str) -> bool:
-    han = len(_HAN.findall(text))
-    return han >= 4 and han * 3 >= len(re.findall(r"[a-zA-Z]", text))
-
-
-def _feishu_chinese_brief(item: Item) -> str:
-    brief = item.summary
-    if not brief:
-        return "公开来源仅提供标题，详细内容待核验。"
-    if _is_chinese_brief(brief):
-        return brief
-
-    translated = translate_to_chinese(brief, force=bool(_HAN.search(brief)), timeout=10)
-    # The shared translator's offline fallback replaces individual terms.
-    # A partly translated English excerpt is not a Chinese sentence.
-    sentence = _SENTENCE_BREAK.split(translated, maxsplit=1)[0].strip()
-    if translated != builtin_translate(brief) and _is_chinese_brief(sentence):
-        if not sentence.endswith(("。", "！", "？", "…")):
-            sentence = sentence.rstrip(".!?") + "。"
-        return sentence
-    return "中文简介暂未生成，请查看原文。"
-
-
 def build_feishu_card(day, status, items):
     highlights = _feishu_highlights(day, items)
-    with ThreadPoolExecutor(max_workers=FEISHU_HIGHLIGHT_LIMIT) as pool:
-        briefs = list(pool.map(_feishu_chinese_brief, highlights))
     blocks = ["**今日重点**"]
     footer = [
         f"采集状态：成功 {status.get('ok', 0)}，失败 {status.get('failed', 0)}，入选 {len(items)}",
@@ -146,7 +124,8 @@ def build_feishu_card(day, status, items):
             "elements": [markdown],
         },
     }
-    for item, brief in zip(highlights, briefs):
+    for item in highlights:
+        brief = _article_brief(item)
         title = _feishu_markdown_text(item.title)
         url = quote(item.url, safe=":/?#[]@!$&'*+,;=%~")
         source = _feishu_markdown_text(item.attribution or item.source)
@@ -168,22 +147,58 @@ def build_feishu_card(day, status, items):
     return message
 
 
-def send_feishu(day, status, items):
-    webhook=os.getenv("FEISHU_WEBHOOK_URL")
-    if not webhook: return False
-    content = build_feishu_card(day, status, items)
-    secret=os.getenv("FEISHU_SIGNING_SECRET")
+def _post_feishu(webhook, secret, message):
+    content = message.copy()
     if secret:
-        timestamp=str(int(time.time())); string_to_sign=f"{timestamp}\n{secret}".encode(); sign=base64.b64encode(hmac.new(string_to_sign,digestmod=hashlib.sha256).digest()).decode(); content.update({"timestamp":timestamp,"sign":sign})
-    r=requests.post(webhook,json=content,timeout=8); r.raise_for_status()
+        timestamp = str(int(time.time()))
+        string_to_sign = f"{timestamp}\n{secret}".encode()
+        signature = base64.b64encode(hmac.new(string_to_sign, digestmod=hashlib.sha256).digest()).decode()
+        content.update(timestamp=timestamp, sign=signature)
     try:
-        result=r.json()
+        response = requests.post(webhook, json=content, timeout=8)
+        response.raise_for_status()
+    except requests.RequestException as exc:
+        raise RuntimeError(f"发送请求失败（{type(exc).__name__}）") from None
+    try:
+        result = response.json()
     except ValueError as exc:
         raise RuntimeError("飞书返回了无法解析的响应") from exc
+    if not isinstance(result, dict):
+        raise RuntimeError("飞书返回了无法解析的响应")
     # Custom bot responses use either `code` or the legacy `StatusCode`.
     # HTTP 200 alone does not mean that Feishu accepted the message.
-    code=result.get("code", result.get("StatusCode", 0))
+    code = result.get("code", result.get("StatusCode", 0))
     if code not in (0, "0", None):
-        message=result.get("msg") or result.get("StatusMessage") or "未知错误"
-        raise RuntimeError(f"飞书拒绝消息（{code}）：{message}")
+        detail = str(result.get("msg") or result.get("StatusMessage") or "未知错误")
+        for credential in (webhook, secret):
+            if credential:
+                detail = detail.replace(credential, "[已隐藏]")
+        raise RuntimeError(f"飞书拒绝消息（{code}，{detail}）")
+
+
+def send_feishu(day, status, items, *, group=None):
+    groups = FEISHU_DESTINATIONS if group is None else (group,)
+    targets = {}
+    for name in groups:
+        url_key, secret_key = FEISHU_DESTINATIONS[name]
+        webhook = os.getenv(url_key)
+        if webhook:
+            targets.setdefault(webhook, (name, os.getenv(secret_key)))
+    if not targets:
+        return False
+
+    message = build_feishu_card(day, status, items)
+    failures = []
+    with ThreadPoolExecutor(max_workers=len(targets)) as pool:
+        deliveries = {
+            name: pool.submit(_post_feishu, webhook, secret, message)
+            for webhook, (name, secret) in targets.items()
+        }
+        for name, delivery in deliveries.items():
+            try:
+                delivery.result()
+            except RuntimeError as exc:
+                failures.append(f"{name}（{exc}）")
+    if failures:
+        raise RuntimeError("；".join(failures))
     return True
