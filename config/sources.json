@@ -181,6 +181,18 @@
     "priority_media": "TechCrunch"
   },
   {
+    "name": "Design with Viktor",
+    "url": "https://www.youtube.com/feeds/videos.xml?channel_id=UCqufb6vXJbA4kxdWutbm75w",
+    "adapter": "youtube_creator",
+    "creator_channel": "UCqufb6vXJbA4kxdWutbm75w"
+  },
+  {
+    "name": "Nerdy Rodent",
+    "url": "https://www.youtube.com/feeds/videos.xml?channel_id=UC4-5v-f-xKnbi1yaAuRSi_w",
+    "adapter": "youtube_creator",
+    "creator_channel": "UC4-5v-f-xKnbi1yaAuRSi_w"
+  },
+  {
     "name": "SCMP 科技 官方 RSS",
     "url": "https://www.scmp.com/rss/36/feed",
     "type": "媒体官方 RSS（公开摘要）",
