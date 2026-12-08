@@ -44,7 +44,7 @@ macOS 用 launchd 的 `StartCalendarInterval` 设置 `Hour=10, Minute=30`，Prog
 
 ## 日报和飞书重点筛选
 
-网站「今日要点」与飞书播报共用排序。网站最多展示 5 条，飞书每期最多推送 10 条，每条附一句中文简介。先看北京时区日报窗口内的自身和竞品实质变化，再从 AI 3D、Physical AI 落地、Agent、算力与芯片、AI 版权及治理中选择有明确进展的报道。实际部署、量化评测、产品发布和正式政策进展优先，同一事件只占一条。论文仍按独立规则筛选，在重点中最多占两条。
+网站「今日要点」与飞书播报共用排序。网站最多展示 5 条，飞书每期最多推送 10 条，每条附一句与原文同语种的简介。先看北京时区日报窗口内的自身和竞品实质变化，再从 AI 3D、Physical AI 落地、Agent、算力与芯片、AI 版权及治理中选择有明确进展的报道。实际部署、量化评测、产品发布和正式政策进展优先，同一事件只占一条。论文仍按独立规则筛选，在重点中最多占两条。
 
 重点附媒体或发布方链接。仅有 Google News 跳转链接的条目仍可在完整日报中作为线索查看。TechCrunch 和 SCMP 科技的官方 RSS 补充原文链接，摘要以来源公开提供的内容为准。遇到付费或仅提供标题的条目，简介会说明能读取的范围。
 
@@ -65,9 +65,9 @@ macOS 用 launchd 的 `StartCalendarInterval` 设置 `Hour=10, Minute=30`，Prog
 1. 在 Supabase 新建免费项目，打开 SQL Editor，复制执行 `supabase/schema.sql`。
 2. 在 Project Settings → API 获取 Project URL 和 `service_role` key。`service_role` 只能配置在 Vercel 服务端，禁止放入网页或提交 Git。
 3. 在 Vercel 项目 Settings → Environment Variables 添加 `SUPABASE_URL`、`SUPABASE_SERVICE_ROLE_KEY`。
-4. 在飞书群添加自定义机器人，把 Webhook 和签名密钥分别填入 Vercel 的 `FEISHU_WEBHOOK_URL`、`FEISHU_SIGNING_SECRET`。
+4. 在飞书群添加自定义机器人，把 Webhook 和签名密钥分别填入 Vercel 的 `FEISHU_WEBHOOK_URL`、`FEISHU_SIGNING_SECRET`。第二个群使用独立机器人，在 Vercel 的 Production 环境设置 `FEISHU_SECONDARY_WEBHOOK_URL`，开启签名校验时再设置 `FEISHU_SECONDARY_SIGNING_SECRET`。
 5. 在 Vercel 增加随机长字符串 `CRON_SECRET`，然后重新部署。
 
 `vercel.json` 已配置 `30 2 * * *`，即每天 UTC 02:30、北京时间 10:30 调用 `/api/cron/daily`。定时任务会生成日报、按日期写入 Supabase，并在配置飞书后推送群卡片。Supabase 未配置时网页仍可运行，但不会持久保存历史；飞书未配置时只保存日报，不发送消息。
 
-Vercel Hobby 的定时任务可能在设定小时内延迟执行，并非秒级准点。若日报已生成但飞书发送失败，可使用带 `Authorization: Bearer $CRON_SECRET` 的请求调用 `/api/cron/feishu` 单独重试；该接口只发送 Supabase 中当天的日报，不会重新采集，也不会发送旧日报。
+Vercel Hobby 的定时任务可能在设定小时内延迟执行，并非秒级准点。两群均已配置时，定时任务分别投递同一份日报。若日报已生成但发送失败，可使用带 `Authorization: Bearer $CRON_SECRET` 的请求重试当天的日报。原群调用 `/api/cron/feishu`，第二个群调用 `/api/cron/feishu?group=secondary`。

@@ -1,6 +1,10 @@
+import base64
+import hashlib
+import hmac
 from unittest.mock import Mock
 
-from requests import Request
+import pytest
+from requests import Request, Timeout
 
 from tripo_daily.storage import build_feishu_card, send_feishu
 
@@ -70,7 +74,7 @@ def test_digest_caps_the_count_and_marks_missing_public_details():
         story("腾讯混元新增批量渲染服务", "rendering"),
         story("Deemos 发布场景重建模型", "reconstruction"),
         story("阿里 Happy Horse 推出游戏资产导入工具", "game-import"),
-        story("Project Eden 新增场景物理预览", "physics"),
+        story("Project Eden adds scene physics previews", "physics"),
         story("Tripo Maker 上线网页编辑器", "browser-editor"),
         story("Hyper3D 新增立体贴花接口", "decals"),
         story("监管机构发布 AI 训练数据版权规则", "policy"),
@@ -79,6 +83,7 @@ def test_digest_caps_the_count_and_marks_missing_public_details():
     assert text.count("https://example.com/") == 10
     assert "**10. " in text
     assert "公开来源仅提供标题，详细内容待核验。" in text
+    assert "Only the headline is available from the public source." in text
     assert "https://example.com/policy" not in text
 
 
@@ -112,31 +117,76 @@ def test_digest_reports_when_no_relevant_story_is_found():
     assert "https://example.com/menu" not in text
 
 
-def test_digest_translates_english_brief_and_keeps_the_source_title(monkeypatch):
-    original = "The researchers test interactive world models over several minutes to one hour."
-    chinese = "研究团队测试了交互式世界模型在数分钟至一小时内的表现。"
-    translate = Mock(return_value=chinese + "这句额外说明不进入播报。")
-    monkeypatch.setattr("tripo_daily.storage.translate_to_chinese", translate)
-    rows = [story("WBench for interactive world models", "wbench", original)]
+def test_daily_digest_posts_once_to_each_group_with_its_own_signature(monkeypatch):
+    destinations = {
+        "https://example.invalid/original": "original-test-secret",
+        "https://example.invalid/secondary": "secondary-test-secret",
+    }
+    for name, value in {
+        "FEISHU_WEBHOOK_URL": "https://example.invalid/original",
+        "FEISHU_SIGNING_SECRET": "original-test-secret",
+        "FEISHU_SECONDARY_WEBHOOK_URL": "https://example.invalid/secondary",
+        "FEISHU_SECONDARY_SIGNING_SECRET": "secondary-test-secret",
+    }.items():
+        monkeypatch.setenv(name, value)
+    post = Mock()
+    post.return_value.json.return_value = {"code": 0}
+    monkeypatch.setattr("tripo_daily.storage.requests.post", post)
+
+    assert send_feishu(DAY, {}, [])
+    assert post.call_count == 2
+    sent = {call.args[0]: call.kwargs["json"] for call in post.call_args_list}
+    assert set(sent) == set(destinations)
+    assert sent["https://example.invalid/secondary"]["card"] == sent["https://example.invalid/original"]["card"]
+    for url, secret in destinations.items():
+        key = f"{sent[url]['timestamp']}\n{secret}".encode()
+        signature = base64.b64encode(hmac.new(key, digestmod=hashlib.sha256).digest()).decode()
+        assert sent[url]["sign"] == signature
+
+    post.reset_mock()
+    assert send_feishu(DAY, {}, [], group="secondary")
+    post.assert_called_once()
+    assert post.call_args.args[0] == "https://example.invalid/secondary"
+
+
+def test_one_group_failure_does_not_prevent_delivery_to_the_other(monkeypatch):
+    primary, secondary = "https://example.invalid/original", "https://example.invalid/secondary"
+    monkeypatch.setenv("FEISHU_WEBHOOK_URL", primary)
+    monkeypatch.setenv("FEISHU_SECONDARY_WEBHOOK_URL", secondary)
+    successful = Mock()
+    successful.json.return_value = {"code": 0}
+
+    def post_to_group(url, **kwargs):
+        if url == primary:
+            raise Timeout(url)
+        return successful
+
+    post = Mock(side_effect=post_to_group)
+    monkeypatch.setattr("tripo_daily.storage.requests.post", post)
+
+    with pytest.raises(RuntimeError, match=r"default.*Timeout") as error:
+        send_feishu(DAY, {}, [])
+    assert primary not in str(error.value)
+    assert {call.args[0] for call in post.call_args_list} == {primary, secondary}
+
+
+def test_digest_keeps_each_brief_in_its_source_language():
+    english = "The researchers test interactive world models over several minutes to one hour."
+    chinese = "团队公开了三维网格修补的测试结果。"
+    rows = [
+        story("WBench for interactive world models", "wbench", english + " A second detail follows."),
+        story("Tripo AI 发布网格修补工具", "mesh-repair", chinese + "另附使用说明。"),
+    ]
 
     text = build_feishu_card(DAY, {}, rows)["card"]["elements"][0]["content"]
-    translate.assert_called_once()
-    assert translate.call_args.args == (original,)
     assert "[WBench for interactive world models](https://example.com/wbench)" in text
-    assert chinese in text
-    assert original not in text
-    assert "这句额外说明不进入播报" not in text
+    assert english in text and chinese in text
+    assert "A second detail follows" not in text and "另附使用说明" not in text
 
 
-def test_digest_uses_chinese_notice_when_mixed_language_translation_fails(monkeypatch):
+def test_digest_preserves_original_terms_in_mixed_language_brief():
     original = "NVIDIA comments on 出口管制 and its plans to comply with the rules."
-    translate = Mock(return_value=original)
-    monkeypatch.setattr("tripo_daily.storage.translate_to_chinese", translate)
     rows = [story("NVIDIA comments as new AI chip export controls restrict sales", "export-controls", original)]
 
     text = build_feishu_card(DAY, {}, rows)["card"]["elements"][0]["content"]
-    translate.assert_called_once()
-    assert translate.call_args.args == (original,)
-    assert translate.call_args.kwargs["force"]
-    assert "中文简介暂未生成，请查看原文。" in text
-    assert original not in text
+    assert original in text

@@ -5,11 +5,11 @@ from io import BytesIO
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 from tripo_daily.web import PAGE
 from tripo_daily.cli import collect, sources_config, DEFAULT_SOURCES, select_items
 from tripo_daily.core import CN, Item, parse_dt, classify, dedupe, in_window, render_report, window_for, html_report, export_xlsx, summary_text, translate_to_chinese, translate_to_english, topic_has_window_article
-from tripo_daily.storage import latest_report, save_report, send_feishu
+from tripo_daily.storage import FEISHU_DESTINATIONS, latest_report, save_report, send_feishu
 
 _latest_html = ""
 _latest_priority_html = ""
@@ -162,12 +162,15 @@ class handler(BaseHTTPRequestHandler):
         if path == "/api/cron/feishu":
             auth=self.headers.get("Authorization",""); secret=os.getenv("CRON_SECRET","")
             if secret and auth != f"Bearer {secret}": return self.send_body("Unauthorized","text/plain",401)
+            group = parse_qs(urlsplit(self.path).query).get("group", ["default"])[0]
+            if group not in FEISHU_DESTINATIONS:
+                return self.send_body(json.dumps({"ok":False,"error":"未知的飞书接收群"},ensure_ascii=False),"application/json; charset=utf-8",400)
             try:
                 saved=latest_report()
                 today=datetime.now(CN).date().isoformat()
                 if not saved or saved.get("report_date") != today:
                     return self.send_body(json.dumps({"ok":False,"stage":"feishu","error":"今日的日报尚未生成"},ensure_ascii=False),"application/json; charset=utf-8",409)
-                sent=send_feishu(today,saved.get("status",{}),saved.get("items",[]))
+                sent=send_feishu(today,saved.get("status",{}),saved.get("items",[]),group=group)
                 return self.send_body(json.dumps({"ok":True,"day":today,"feishu_sent":sent},ensure_ascii=False),"application/json; charset=utf-8")
             except Exception as exc:
                 return self.send_body(json.dumps({"ok":False,"stage":"feishu","error":str(exc)},ensure_ascii=False),"application/json; charset=utf-8",502)
