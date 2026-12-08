@@ -50,7 +50,9 @@ macOS 用 launchd 的 `StartCalendarInterval` 设置 `Hour=10, Minute=30`，Prog
 
 ## KOL/KOC 观察
 
-日报从少量持续发布原创专业内容的账号中选取发言。首批监测 `config/sources.json` 中的 Design with Viktor 和 Nerdy Rodent，通过 YouTube 公开订阅读取作者原帖、首次发布时间和公开说明。新增账号可配置 `youtube_creator` 来源并指定其公开频道 ID。
+日报读取 `config/sources.json` 中的 YouTube 频道订阅、Bluesky 公开作者动态、个人博客和 Mastodon 的公开 RSS，以及 TripoSR、Hunyuan3D 和 TRELLIS.2 公开仓库的开发者议题。这些来源可直接读取，每条保留作者、原帖链接和发布时间。同一作者在多个来源发言时共用名额。
+
+在正式环境设置 `YOUTUBE_DATA_API_KEY` 可启用 YouTube 主题检索。每次生成日报时，按 Tripo/VAST、竞品和 AI 3D 三组关键词查询窗口内的公开视频，再读取完整公开说明和付费推广标记。搜索到的新作者须给出同条件对比和量化结果。主题检索按 Google Cloud 项目配额运行。
 
 内容须直接涉及 Tripo/VAST、已监测的竞品或 AI 3D 行业，并在公开说明中给出作者自己的测试条件和具体结果，或说明真实工作流中的操作环境与模型交付结果。带有赞助、联盟链接、折扣码等推广信号的内容，以及转载、传闻和缺乏结果的普通教程会被排除。微博和小红书人工录入条目作为线索，重点以可核验的创作者原始来源为准。
 

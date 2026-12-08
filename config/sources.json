@@ -193,6 +193,96 @@
     "creator_channel": "UC4-5v-f-xKnbi1yaAuRSi_w"
   },
   {
+    "name": "Pablo Inventos",
+    "url": "https://www.youtube.com/feeds/videos.xml?channel_id=UCRKb9rbMrLpmanJxn1nQe3Q",
+    "adapter": "youtube_creator",
+    "creator_channel": "UCRKb9rbMrLpmanJxn1nQe3Q"
+  },
+  {
+    "name": "Blenderlands",
+    "url": "https://www.youtube.com/feeds/videos.xml?channel_id=UCVQ04HQEAgoxl_2Y7a9BZGw",
+    "adapter": "youtube_creator",
+    "creator_channel": "UCVQ04HQEAgoxl_2Y7a9BZGw"
+  },
+  {
+    "name": "Tech Napa",
+    "url": "https://www.youtube.com/feeds/videos.xml?channel_id=UCLkcdClhK5eWkHL3CWtpDMA",
+    "adapter": "youtube_creator",
+    "creator_channel": "UCLkcdClhK5eWkHL3CWtpDMA"
+  },
+  {
+    "name": "Vladimir Chopine [GeekatPlay]",
+    "url": "https://www.youtube.com/feeds/videos.xml?channel_id=UCXClq3pt-M2_uiEvicCs7mQ",
+    "adapter": "youtube_creator",
+    "creator_channel": "UCXClq3pt-M2_uiEvicCs7mQ"
+  },
+  {
+    "name": "Stefan 3D AI",
+    "url": "https://www.youtube.com/feeds/videos.xml?channel_id=UCRW08KcTVjXEmBzBsVl7XjA",
+    "adapter": "youtube_creator",
+    "creator_channel": "UCRW08KcTVjXEmBzBsVl7XjA"
+  },
+  {
+    "name": "Aras Pranckevičius · Bluesky",
+    "creator_author": "Aras Pranckevičius",
+    "url": "https://public.api.bsky.app/xrpc/app.bsky.feed.getAuthorFeed?actor=did%3Aplc%3Amttmro5t7fxl3jhm3snvnpgx&filter=posts_no_replies&limit=20",
+    "adapter": "bluesky_creator",
+    "creator_did": "did:plc:mttmro5t7fxl3jhm3snvnpgx"
+  },
+  {
+    "name": "Ryan Schmidt · Bluesky",
+    "creator_author": "Ryan Schmidt",
+    "url": "https://public.api.bsky.app/xrpc/app.bsky.feed.getAuthorFeed?actor=did%3Aplc%3Awkfbi2wu2mqcsabcsko742iy&filter=posts_no_replies&limit=20",
+    "adapter": "bluesky_creator",
+    "creator_did": "did:plc:wkfbi2wu2mqcsabcsko742iy"
+  },
+  {
+    "name": "Aras Pranckevičius · 博客",
+    "creator_author": "Aras Pranckevičius",
+    "url": "https://aras-p.info/blog/index.xml",
+    "creator_path": "/blog/",
+    "adapter": "creator_rss"
+  },
+  {
+    "name": "Aras Pranckevičius · Mastodon",
+    "creator_author": "Aras Pranckevičius",
+    "url": "https://mastodon.gamedev.place/@aras.rss",
+    "creator_path": "/@aras/",
+    "adapter": "creator_rss"
+  },
+  {
+    "name": "Ryan Schmidt · Gradientspace",
+    "creator_author": "Ryan Schmidt",
+    "url": "https://www.gradientspace.com/tutorials?format=rss",
+    "creator_path": "/tutorials/",
+    "adapter": "creator_rss"
+  },
+  {
+    "name": "GitHub AI 3D 开发者议题",
+    "url": "https://api.github.com/search/issues?per_page=35&sort=created&order=desc",
+    "adapter": "github_creator",
+    "creator_repositories": [
+      "VAST-AI-Research/TripoSR",
+      "Tencent-Hunyuan/Hunyuan3D-2.1",
+      "microsoft/TRELLIS.2"
+    ]
+  },
+  {
+    "name": "YouTube 主题检索 · Tripo/VAST",
+    "adapter": "youtube_search",
+    "query": "Tripo AI|Tripo 3D|Tripo H3.5|EdenLive"
+  },
+  {
+    "name": "YouTube 主题检索 · 竞品",
+    "adapter": "youtube_search",
+    "query": "Meshy 3D|Hunyuan3D|Hyper3D Rodin|Deemos 3D|Happy Horse 3D"
+  },
+  {
+    "name": "YouTube 主题检索 · AI 3D",
+    "adapter": "youtube_search",
+    "query": "AI 3D mesh benchmark|image to 3D generation|Trellis 3D|图生三维 实测|三维生成 测评"
+  },
+  {
     "name": "SCMP 科技 官方 RSS",
     "url": "https://www.scmp.com/rss/36/feed",
     "type": "媒体官方 RSS（公开摘要）",
