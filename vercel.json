@@ -1,13 +1,18 @@
 {
   "version": 2,
   "functions": {
-    "api/index.py": { "maxDuration": 60 }
+    "api/index.py": { "maxDuration": 180 }
   },
   "routes": [
     { "src": "/api/(.*)", "dest": "/api/index.py" },
     { "src": "/(.*)", "dest": "/api/index.py" }
   ],
-  "crons": [
-    { "path": "/api/cron/daily", "schedule": "30 2 * * *" }
-  ]
+  "schedules": {
+    "daily-report": {
+      "schedule": "30 10 * * *",
+      "timezone": "Asia/Shanghai",
+      "path": "/api/cron/daily",
+      "requestMethod": "GET"
+    }
+  }
 }
