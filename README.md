@@ -70,6 +70,6 @@ macOS 用 launchd 的 `StartCalendarInterval` 设置 `Hour=10, Minute=30`，Prog
 4. 在飞书群添加自定义机器人，把 Webhook 和签名密钥分别填入 Vercel 的 `FEISHU_WEBHOOK_URL`、`FEISHU_SIGNING_SECRET`。第二个群使用独立机器人，在 Vercel 的 Production 环境设置 `FEISHU_SECONDARY_WEBHOOK_URL`，开启签名校验时再设置 `FEISHU_SECONDARY_SIGNING_SECRET`。
 5. 在 Vercel 增加随机长字符串 `CRON_SECRET`，然后重新部署。
 
-`vercel.json` 已配置 `30 2 * * *`，即每天 UTC 02:30、北京时间 10:30 调用 `/api/cron/daily`。定时任务会生成日报、按日期写入 Supabase，并在配置飞书后推送群卡片。Supabase 未配置时网页仍可运行，但不会持久保存历史；飞书未配置时只保存日报，不发送消息。
+`vercel.json` 使用 Vercel Schedules 在北京时间每天 10:30 调用 `/api/cron/daily`。定时任务会生成日报、按日期写入 Supabase，并在配置飞书后推送群卡片。Supabase 未配置时网页仍可运行，但不会持久保存历史。飞书未配置时只保存日报。
 
-Vercel Hobby 的定时任务可能在设定小时内延迟执行，并非秒级准点。两群均已配置时，定时任务分别投递同一份日报。若日报已生成但发送失败，可使用带 `Authorization: Bearer $CRON_SECRET` 的请求重试当天的日报。原群调用 `/api/cron/feishu`，第二个群调用 `/api/cron/feishu?group=secondary`。
+Vercel Hobby 的触发窗口为北京时间 10:30–10:45，飞书送达时间还取决于日报处理耗时。函数运行上限为 180 秒，可在 Vercel 项目的 Schedules 中查看 `daily-report` 的执行记录。两群均已配置时，定时任务分别投递同一份日报。若日报已生成但发送失败，可使用带 `Authorization: Bearer $CRON_SECRET` 的请求重试当天的日报。原群调用 `/api/cron/feishu`，第二个群调用 `/api/cron/feishu?group=secondary`。
